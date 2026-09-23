@@ -1,0 +1,651 @@
+//========================================================================================
+// Papaloizou-Pringle torus with alpha-viscosity. Cylindrical (r, phi), 2.5D.
+//
+// Well-balanced variant of acc_disk_visc.cpp: identical with wb_mode = off, and able to
+// hold the initial equilibrium exactly otherwise. See materials/well-balanced/.
+//========================================================================================
+
+// C++ headers
+#include <algorithm>
+#include <cmath>
+#include <fstream>
+#include <sstream>
+#include <stdexcept>
+#include <string>
+
+// Athena++ headers
+#include "../athena.hpp"
+#include "../athena_arrays.hpp"
+#include "../coordinates/coordinates.hpp"
+#include "../eos/eos.hpp"
+#include "../hydro/hydro.hpp"
+#include "../hydro/srcterms/hydro_srcterms.hpp"
+#include "../hydro/hydro_diffusion/hydro_diffusion.hpp"
+#include "../mesh/mesh.hpp"
+#include "../parameter_input.hpp"
+
+namespace {
+  // Physical Constants (CGS units)
+  const Real C_LIGHT = 2.99792458e10;  // Speed of light [cm/s]
+  const Real K_B     = 1.380649e-16;   // Boltzmann constant [erg/K]
+  const Real M_P     = 1.67262192e-24; // Proton mass [g]
+  const Real G_GRAV  = 6.67430e-8;     // Gravitational constant [cm^3/(g s^2)]
+  const Real M_SUN   = 1.98841e33;     // Solar mass [g]
+  const Real YR_TO_S = 3.15576e7;      // Year to seconds conversion
+
+  // Input Physical Parameters
+  Real T_0;          // Reference temperature [K]
+  Real mu_gas;       // Mean molecular weight
+  Real chi_param;    // Scaling parameter (r_0 / r_g)
+  Real M_bh;         // Black hole mass [M_sun]
+  Real rho_0;        // Reference physical density [g/cm^3]
+
+  // Derived Dimensionless Parameters
+  Real beta_param;   // Dimensionless gravity (calculated internally)
+  Real r_center;     // Dimensionless shifted center of the disk
+  Real C_prime;      // Geometric disk thickness parameter
+  Real gamma_gas;    // Adiabatic index
+  Real n_poly;       // Polytropic index
+  Real nu_iso;       // Kinematic viscosity (isotropic, Athena++ core parameter)
+  Real alpha_visc;   // Alpha viscosity parameter
+  Real rho_floor;    // Density floor (hard numerical safety net)
+  Real press_floor;  // Pressure floor (hard numerical safety net)
+  Real r_inner;      // Inner disk geometric boundary
+  Real r_outer;      // Outer disk geometric boundary
+
+  // Ambient medium: a balanced background, distinct from the floors
+  Real rho_atm;      // Ambient density
+  Real cs2_atm;      // Ambient p/rho
+  Real p_atm;        // Ambient pressure
+  Real visc_rho_cut; // Density below which alpha-viscosity is smoothly switched off
+  int wb_mode;       // 0 = off, 1 = measure the residual, 2 = read it from wb_file
+  std::string wb_file;
+  Real pert_vr;      // Gaussian bump on the initial v_r, in units of the local c_s
+  Real pert_r0;      // its centre
+  Real pert_w;       // its width
+
+  // Derived torus normalisation
+  Real f_center;     // f at the density maximum = 0.5 - C'
+  Real p_norm;       // beta / (r_center*(n+1)*f_center^n), so that p_d = p_norm*f^(n+1)
+
+  // Physical Scaling Factors (for history output)
+  Real r_g;          // Schwarzschild radius 2GM/c^2 [cm]
+  Real L_0;          // Length scale [cm]
+  Real V_0;          // Velocity scale (sound speed) [cm/s]
+  Real T_scale;      // Time scale [s]
+  Real mass_scale;   // Mass scale [M_sun]
+  Real mdot_scale;   // Mass accretion rate scale [M_sun/yr]
+}
+
+// Function declarations
+void NewtonianGravity(MeshBlock *pmb, const Real time, const Real dt,
+                 const AthenaArray<Real> &prim, const AthenaArray<Real> &prim_scalar,
+                 const AthenaArray<Real> &bcc, AthenaArray<Real> &cons,
+                 AthenaArray<Real> &cons_scalar);
+void DiskViscosity(HydroDiffusion *phdif, MeshBlock *pmb,
+                   const AthenaArray<Real> &prim, const AthenaArray<Real> &bcc,
+                   int is, int ie, int js, int je, int ks, int ke);
+Real TotalDiskMass(MeshBlock *pmb, int iout);
+Real AccretionRate(MeshBlock *pmb, int iout);
+void InnerX1OutflowBC(MeshBlock *pmb, Coordinates *pco, AthenaArray<Real> &prim,
+                   FaceField &b, Real time, Real dt,
+                   int il, int iu, int jl, int ju, int kl, int ku, int ngh);
+void OuterX1OutflowBC(MeshBlock *pmb, Coordinates *pco, AthenaArray<Real> &prim,
+                   FaceField &b, Real time, Real dt,
+                   int il, int iu, int jl, int ju, int kl, int ku, int ngh);
+
+// Shape function f(r) of the torus.
+Real DiskFunction(Real r) {
+  Real x = r_center / r;
+  return x - 0.5 * x * x - C_prime;
+}
+
+// df/dr
+Real DiskFunctionDeriv(Real r) {
+  return -r_center / (r * r) + r_center * r_center / (r * r * r);
+}
+
+// Torus density; zero outside the surface f <= 0.
+Real DiskDensity(Real r) {
+  Real f = DiskFunction(r);
+  if (f <= 0.0) return 0.0;
+  return std::pow(f / f_center, n_poly);
+}
+
+// Torus pressure; zero outside the surface.
+Real DiskPressure(Real r) {
+  Real f = DiskFunction(r);
+  if (f <= 0.0) return 0.0;
+  return p_norm * std::pow(f, n_poly + 1.0);
+}
+
+// dp_torus/dr; zero outside the surface.
+Real DiskPressureDeriv(Real r) {
+  Real f = DiskFunction(r);
+  if (f <= 0.0) return 0.0;
+  return p_norm * (n_poly + 1.0) * std::pow(f, n_poly) * DiskFunctionDeriv(r);
+}
+
+// v_phi^2 from radial force balance: l = const inside the torus, Keplerian outside.
+Real EquilibriumVphi2(Real r) {
+  Real rho = DiskDensity(r) + rho_atm;
+  Real v2 = beta_param / r + (r / rho) * DiskPressureDeriv(r);
+  return (v2 > 0.0) ? v2 : 0.0;
+}
+
+void Mesh::InitUserMeshData(ParameterInput *pin) {
+  C_prime    = pin->GetReal("problem", "C_prime");
+  r_center   = pin->GetReal("problem", "r_center");
+  nu_iso     = pin->GetOrAddReal("problem", "nu_iso", 0.0);
+  alpha_visc = pin->GetOrAddReal("problem", "alpha", 0.0);
+  gamma_gas  = pin->GetReal("hydro", "gamma");
+
+  rho_floor   = pin->GetOrAddReal("hydro", "dfloor", 1.0e-9);
+  press_floor = pin->GetOrAddReal("hydro", "pfloor", 1.0e-10);
+
+  T_0       = pin->GetReal("problem", "T_0");
+  mu_gas    = pin->GetReal("problem", "mu");
+  chi_param = pin->GetReal("problem", "chi");
+  M_bh      = pin->GetReal("problem", "M_bh");
+  rho_0     = pin->GetReal("problem", "rho_0");
+
+  n_poly = 1.0 / (gamma_gas - 1.0);
+
+  // Adiabatic sound speed at the reference temperature [cm/s]
+  Real cs0_sq = (gamma_gas * K_B * T_0) / (mu_gas * M_P);
+  Real cs0    = std::sqrt(cs0_sq);
+
+  // Physical scaling factors
+  r_g = 2.0 * G_GRAV * M_bh * M_SUN / (C_LIGHT * C_LIGHT);
+  L_0 = chi_param * r_g;
+  V_0 = cs0;
+  T_scale = L_0 / V_0;
+
+  mass_scale = rho_0 * std::pow(L_0, 3.0) / M_SUN;
+
+  mdot_scale = rho_0 * L_0 * L_0 * V_0 * YR_TO_S / M_SUN;
+
+  // Dimensionless gravity parameter
+  beta_param = (C_LIGHT * C_LIGHT) / (2.0 * chi_param * cs0_sq);
+
+  // Disk boundaries r_inner, r_outer
+  Real discriminant = 1.0 - 2.0 * C_prime;
+  if (discriminant < 0.0) {
+    std::stringstream msg;
+    msg << "### FATAL ERROR in acc_disk_visc.cpp" << std::endl
+        << "Invalid C_prime = " << C_prime << ". Must satisfy 2*C' < 1." << std::endl;
+    ATHENA_ERROR(msg);
+  }
+  r_inner = r_center * ( (1.0 - std::sqrt(discriminant)) / (2.0 * C_prime) );
+  r_outer = r_center * ( (1.0 + std::sqrt(discriminant)) / (2.0 * C_prime) );
+
+  // Torus normalisation:  p_d(r) = p_norm * f(r)^(n+1),  rho_d(r) = (f/f_c)^n
+  f_center = 0.5 - C_prime;
+  p_norm   = beta_param / (r_center * (n_poly + 1.0) * std::pow(f_center, n_poly));
+
+  // Ambient medium: balanced background, above the floors
+  rho_atm = pin->GetOrAddReal("problem", "rho_atm", 1.0e-6);
+  Real t_atm_frac = pin->GetOrAddReal("problem", "t_atm_frac", 1.0);
+  cs2_atm = t_atm_frac * beta_param * f_center / (r_center * (n_poly + 1.0));
+  p_atm   = rho_atm * cs2_atm;
+
+  // Viscosity tapers to zero in the ambient, so the boundaries carry no torque
+  visc_rho_cut = pin->GetOrAddReal("problem", "visc_rho_cut", 10.0 * rho_atm);
+
+  // The pressure flux is built from reconstructed face states, the centrifugal and
+  // gravity terms from cell-centred values; the two cancel only to truncation order, and
+  // what is left drives the torus at Mach 0.4 for as long as it is run. 'measure' takes
+  // that rate from the scheme itself and subtracts it ever after, and writes it to
+  // wb_file. A run carrying a perturbation must read the rate instead ('file'):
+  // measuring there would freeze the perturbation's own evolution with it.
+  // Perturbation for the well-balancing tests. In v_r, so density and pressure stay
+  // exactly the equilibrium ones.
+  pert_vr = pin->GetOrAddReal("problem", "pert_vr", 0.0);
+  pert_r0 = pin->GetOrAddReal("problem", "pert_r0", r_center);
+  pert_w  = pin->GetOrAddReal("problem", "pert_w", 0.1);
+
+  std::string wb = pin->GetOrAddString("problem", "wb_mode", "off");
+  wb_file = pin->GetOrAddString("problem", "wb_file", "wb_residual");
+  if (wb == "off") {
+    wb_mode = 0;
+  } else if (wb == "measure") {
+    wb_mode = 1;
+  } else if (wb == "file") {
+    wb_mode = 2;
+  } else {
+    std::stringstream msg;
+    msg << "### FATAL ERROR in Mesh::InitUserMeshData" << std::endl
+        << "Unknown <problem>/wb_mode = '" << wb << "'." << std::endl
+        << "Expected one of: off, measure, file." << std::endl;
+    ATHENA_ERROR(msg);
+  }
+
+  if (rho_atm <= rho_floor || p_atm <= press_floor) {
+    std::stringstream msg;
+    msg << "### FATAL ERROR in acc_disk_visc.cpp" << std::endl
+        << "The ambient medium must sit strictly above the numerical floors." << std::endl
+        << "  rho_atm = " << rho_atm << "  dfloor = " << rho_floor << std::endl
+        << "  p_atm   = " << p_atm   << "  pfloor = " << press_floor << std::endl;
+    ATHENA_ERROR(msg);
+  }
+
+  // Athena++ gates ViscousFluxIso on nu_iso, so alpha > 0 with nu_iso = 0 runs inviscid.
+  // Conversely nu_iso > 0 with alpha = 0 applies a constant nu; not inviscid either.
+  if (alpha_visc <= 0.0 && nu_iso > 0.0 && Globals::my_rank == 0) {
+    std::cout << std::endl
+              << "  *** WARNING: alpha = 0 but nu_iso = " << nu_iso << " > 0." << std::endl
+              << "      This is NOT an inviscid run: Athena++ will apply a constant"
+              << std::endl
+              << "      kinematic viscosity nu = " << nu_iso << " everywhere." << std::endl
+              << "      Set nu_iso = 0 for an inviscid control run." << std::endl
+              << std::endl;
+  }
+
+  if (alpha_visc > 0.0 && nu_iso <= 0.0) {
+    std::stringstream msg;
+    msg << "### FATAL ERROR in acc_disk_visc.cpp" << std::endl
+        << "alpha = " << alpha_visc << " > 0 requires <problem>/nu_iso > 0 as well."
+        << std::endl
+        << "Athena++ gates ViscousFluxIso() on nu_iso > 0; without it the enrolled"
+        << std::endl
+        << "DiskViscosity() coefficient is computed but never applied." << std::endl
+        << "Set nu_iso to any positive placeholder (it is overwritten by DiskViscosity)."
+        << std::endl;
+    ATHENA_ERROR(msg);
+  }
+
+  // The torus surface must lie inside the domain; on a boundary outflow drains the disk
+  if (Globals::my_rank == 0
+      && (mesh_size.x1min >= r_inner || mesh_size.x1max <= r_outer)) {
+    std::cout << std::endl
+              << "  *** WARNING: the radial domain does not enclose the torus." << std::endl
+              << "      x1min = " << mesh_size.x1min << " must be < r_inner = "
+              << r_inner << std::endl
+              << "      x1max = " << mesh_size.x1max << " must be > r_outer = "
+              << r_outer << std::endl
+              << "      A torus surface on the boundary drains the disk." << std::endl
+              << std::endl;
+  }
+
+  // Output model parameters to console
+  if (Globals::my_rank == 0) {
+    std::cout << std::endl;
+    std::cout << "===========================================================" << std::endl;
+    std::cout << "  Papaloizou-Pringle Disk with Alpha Viscosity" << std::endl;
+    std::cout << "===========================================================" << std::endl;
+    std::cout << "  --- Physical Inputs ---" << std::endl;
+    std::cout << "  Black Hole Mass (M_bh):         " << M_bh << " M_sun" << std::endl;
+    std::cout << "  Reference Density (rho_0):      " << rho_0 << " g/cm^3" << std::endl;
+    std::cout << "  Temperature (T_0):              " << T_0 << " K" << std::endl;
+    std::cout << "  Mean molecular weight (mu):     " << mu_gas << std::endl;
+    std::cout << "  Scaling parameter (chi):        " << chi_param << std::endl;
+    std::cout << "  Calculated Sound Speed (cs_0):  " << cs0 << " cm/s" << std::endl;
+    std::cout << "  --- Physical Scales ---" << std::endl;
+    std::cout << "  Gravitational radius (r_g):     " << r_g << " cm" << std::endl;
+    std::cout << "  Length scale (L_0):             " << L_0 << " cm" << std::endl;
+    std::cout << "  Time scale (T_0):               " << T_scale << " s" << std::endl;
+    std::cout << "  Mass scale:                     " << mass_scale << " M_sun" << std::endl;
+    std::cout << "  Mdot scale:                     " << mdot_scale << " M_sun/yr" << std::endl;
+    std::cout << "  --- Dimensionless Parameters ---" << std::endl;
+    std::cout << "  Calculated Gravity (beta):      " << beta_param << std::endl;
+    std::cout << "  Disk Center Shift (r_center):   " << r_center << std::endl;
+    std::cout << "  Disk Width Parameter (C'):      " << C_prime << std::endl;
+    std::cout << "  Adiabatic Index (gamma):        " << gamma_gas << std::endl;
+    std::cout << "  Alpha Viscosity Parameter:      " << alpha_visc << std::endl;
+    std::cout << "  Inner Geometric Boundary:       " << r_inner << std::endl;
+    std::cout << "  Outer Geometric Boundary:       " << r_outer << std::endl;
+    std::cout << "  --- Ambient Medium & Floors ---" << std::endl;
+    std::cout << "  Ambient density (rho_atm):      " << rho_atm << std::endl;
+    std::cout << "  Ambient pressure (p_atm):       " << p_atm << std::endl;
+    std::cout << "  Ambient sound speed:            " << std::sqrt(gamma_gas*cs2_atm)
+              << std::endl;
+    std::cout << "  Density floor (dfloor):         " << rho_floor << std::endl;
+    std::cout << "  Pressure floor (pfloor):        " << press_floor << std::endl;
+    std::cout << "  Viscosity cut-off density:      " << visc_rho_cut << std::endl;
+    std::cout << "===========================================================" << std::endl;
+    std::cout << std::endl;
+  }
+
+  EnrollUserExplicitSourceFunction(NewtonianGravity);
+  if (alpha_visc > 0.0) {
+    EnrollViscosityCoefficient(DiskViscosity);
+  }
+  EnrollUserBoundaryFunction(BoundaryFace::inner_x1, InnerX1OutflowBC);
+  EnrollUserBoundaryFunction(BoundaryFace::outer_x1, OuterX1OutflowBC);
+
+  // Enroll user history output functions
+  AllocateUserHistoryOutput(2);
+  EnrollUserHistoryOutput(0, TotalDiskMass, "disk_mass", UserHistoryOperation::sum);
+  EnrollUserHistoryOutput(1, AccretionRate, "mdot_in", UserHistoryOperation::sum);
+
+  return;
+}
+
+void MeshBlock::ProblemGenerator(ParameterInput *pin) {
+  for (int k=ks; k<=ke; ++k) {
+    for (int j=js; j<=je; ++j) {
+      for (int i=is; i<=ie; ++i) {
+        // Volume-centroid radius, as in the geometric source term
+        Real r = pcoord->x1v(i);
+
+        Real rho   = DiskDensity(r)  + rho_atm;
+        Real press = DiskPressure(r) + p_atm;
+        Real v_phi = std::sqrt(EquilibriumVphi2(r));
+        Real v_r   = 0.0;
+        if (pert_vr != 0.0) {
+          Real x = (r - pert_r0) / pert_w;
+          v_r = pert_vr * std::sqrt(gamma_gas * press / rho) * std::exp(-x * x);
+        }
+
+        phydro->w(IDN,k,j,i) = rho;
+        phydro->w(IVX,k,j,i) = v_r;
+        phydro->w(IVY,k,j,i) = v_phi;
+        phydro->w(IVZ,k,j,i) = 0.0;
+        phydro->w(IPR,k,j,i) = press;
+
+        phydro->u(IDN,k,j,i) = rho;
+        phydro->u(IM1,k,j,i) = rho * v_r;
+        phydro->u(IM2,k,j,i) = rho * v_phi;
+        phydro->u(IM3,k,j,i) = 0.0;
+
+        Real kinetic_energy = 0.5 * rho * (v_r*v_r + v_phi*v_phi);
+        Real internal_energy = press / (gamma_gas - 1.0);
+        phydro->u(IEN,k,j,i) = internal_energy + kinetic_energy;
+      }
+    }
+  }
+  return;
+}
+
+// Point-mass gravity with the geometric factor of the cylindrical source term, so a
+// balanced ambient is a discrete equilibrium. Energy uses the mass flux, not rho*v_r.
+void NewtonianGravity(MeshBlock *pmb, const Real time, const Real dt,
+                 const AthenaArray<Real> &prim, const AthenaArray<Real> &prim_scalar,
+                 const AthenaArray<Real> &bcc, AthenaArray<Real> &cons,
+                 AthenaArray<Real> &cons_scalar) {
+  const Real gm1 = gamma_gas - 1.0;
+  AthenaArray<Real> &x1flux = pmb->phydro->flux[X1DIR];
+
+  for (int k=pmb->ks; k<=pmb->ke; ++k) {
+    for (int j=pmb->js; j<=pmb->je; ++j) {
+      for (int i=pmb->is; i<=pmb->ie; ++i) {
+        Real rm = pmb->pcoord->x1f(i);
+        Real rp = pmb->pcoord->x1f(i+1);
+        Real rv = pmb->pcoord->x1v(i);
+        Real src1 = 2.0 / (rm + rp);   // == Coordinates::coord_src1_i_(i)
+
+        // Radial momentum: -rho * beta * <1/r> / r_v
+        cons(IM1,k,j,i) -= dt * prim(IDN,k,j,i) * beta_param * src1 / rv;
+
+        // Total energy: work done by gravity on the numerical mass flux
+        cons(IEN,k,j,i) -= dt * 0.5 * beta_param
+                           * ( x1flux(IDN,k,j,i)   / (rv * rm)
+                             + x1flux(IDN,k,j,i+1) / (rv * rp) );
+
+        if (wb_mode > 0) {
+          // Which stage: VL2 gives the predictor half the mesh timestep.
+          int slot = (dt < 0.75 * pmb->pmy_mesh->dt) ? 0 : 1;
+          AthenaArray<Real> &res = pmb->ruser_meshblock_data[slot];
+          if (wb_mode == 1 && pmb->ruser_meshblock_data[2](slot) == 0.0) {
+            // First visit of this stage: it started from the initial equilibrium, so
+            // whatever the scheme has just done to it is the imbalance.
+            Real d0  = prim(IDN,k,j,i);
+            Real m10 = d0 * prim(IVX,k,j,i);
+            Real m20 = d0 * prim(IVY,k,j,i);
+            Real m30 = d0 * prim(IVZ,k,j,i);
+            Real e0  = prim(IPR,k,j,i) / gm1
+                       + 0.5 * (m10*m10 + m20*m20 + m30*m30) / d0;
+            res(IDN,k,j,i) = (cons(IDN,k,j,i) - d0 ) / dt;
+            res(IM1,k,j,i) = (cons(IM1,k,j,i) - m10) / dt;
+            res(IM2,k,j,i) = (cons(IM2,k,j,i) - m20) / dt;
+            res(IM3,k,j,i) = (cons(IM3,k,j,i) - m30) / dt;
+            res(IEN,k,j,i) = (cons(IEN,k,j,i) - e0 ) / dt;
+          }
+          for (int n=0; n<NHYDRO; ++n) {
+            cons(n,k,j,i) -= dt * res(n,k,j,i);
+          }
+        }
+
+        // Floor repair before SEND_HYD; a pressure violation corrects the energy only
+        Real &d = cons(IDN,k,j,i);
+        if (!std::isfinite(d) || d < rho_floor) {
+          Real v_phi_atm = std::sqrt(beta_param / rv);
+          d               = rho_floor;
+          cons(IM1,k,j,i) = 0.0;
+          cons(IM2,k,j,i) = rho_floor * v_phi_atm;
+          cons(IM3,k,j,i) = 0.0;
+          cons(IEN,k,j,i) = press_floor / gm1
+                            + 0.5 * rho_floor * v_phi_atm * v_phi_atm;
+        } else {
+          Real e_k = 0.5 * ( SQR(cons(IM1,k,j,i)) + SQR(cons(IM2,k,j,i))
+                           + SQR(cons(IM3,k,j,i)) ) / d;
+          Real e_int = cons(IEN,k,j,i) - e_k;
+          if (!std::isfinite(e_int) || e_int < press_floor / gm1) {
+            cons(IEN,k,j,i) = press_floor / gm1 + e_k;
+          }
+        }
+      }
+    }
+  }
+  if (wb_mode == 1) {
+    int slot = (dt < 0.75 * pmb->pmy_mesh->dt) ? 0 : 1;
+    if (pmb->ruser_meshblock_data[2](slot) == 0.0) {
+      pmb->ruser_meshblock_data[2](slot) = 1.0;
+      if (pmb->ruser_meshblock_data[2](0) > 0.0
+          && pmb->ruser_meshblock_data[2](1) > 0.0) {
+        std::string name = wb_file + ".block" + std::to_string(pmb->gid) + ".bin";
+        std::ofstream f(name.c_str(), std::ios::binary);
+        for (int n = 0; n < 2; ++n) {
+          f.write(reinterpret_cast<char*>(pmb->ruser_meshblock_data[n].data()),
+                  pmb->ruser_meshblock_data[n].GetSizeInBytes());
+        }
+      }
+    }
+  }
+  return;
+}
+
+// Alpha viscosity nu = alpha*(gamma/sqrt(beta))*(p/rho)*r^(3/2); zero in the ambient.
+void DiskViscosity(HydroDiffusion *phdif, MeshBlock *pmb,
+                   const AthenaArray<Real> &prim, const AthenaArray<Real> &bcc,
+                   int is, int ie, int js, int je, int ks, int ke) {
+  Real coeff = alpha_visc * gamma_gas / std::sqrt(beta_param);
+  Real cut2  = visc_rho_cut * visc_rho_cut;
+
+  for (int k=ks; k<=ke; ++k) {
+    for (int j=js; j<=je; ++j) {
+#pragma omp simd
+      for (int i=is; i<=ie; ++i) {
+        Real r = pmb->pcoord->x1v(i);
+        Real rho = prim(IDN,k,j,i);
+        Real press = prim(IPR,k,j,i);
+
+        // Density weight: ~1 in the disk body, ~0 in the ambient
+        Real w = (cut2 > 0.0) ? (rho*rho / (rho*rho + cut2)) : 1.0;
+
+        // nu = alpha * (gamma/sqrt(beta)) * (p/rho) * r^(3/2)
+        Real nu_func = coeff * (press / rho) * std::pow(r, 1.5) * w;
+
+        phdif->nu(HydroDiffusion::DiffProcess::iso, k, j, i) = nu_func;
+      }
+    }
+  }
+  return;
+}
+
+// Mass of the disk body [M_sun]; the ambient is excluded.
+Real TotalDiskMass(MeshBlock *pmb, int iout) {
+  Real mass_sum = 0.0;
+  const Real rho_cut = 2.0 * rho_atm;
+
+  for (int k=pmb->ks; k<=pmb->ke; ++k) {
+    for (int j=pmb->js; j<=pmb->je; ++j) {
+      for (int i=pmb->is; i<=pmb->ie; ++i) {
+        Real rho_code = pmb->phydro->w(IDN,k,j,i);
+        if (rho_code <= rho_cut) continue;
+        Real vol = pmb->pcoord->GetCellVolume(k,j,i);
+
+        mass_sum += (rho_code - rho_atm) * vol;
+      }
+    }
+  }
+
+  return mass_sum * mass_scale;
+}
+
+// Mass flux through the inner boundary [M_sun/yr], positive inward; counted by the
+// MeshBlock that owns the boundary.
+Real AccretionRate(MeshBlock *pmb, int iout) {
+  Real mdot_sum = 0.0;
+
+  const Real x1min_mesh = pmb->pmy_mesh->mesh_size.x1min;
+  const Real tol = 1.0e-10 * std::max(1.0, std::fabs(x1min_mesh));
+  if (std::fabs(pmb->block_size.x1min - x1min_mesh) > tol) return 0.0;
+
+  int i = pmb->is;
+  for (int k=pmb->ks; k<=pmb->ke; ++k) {
+    for (int j=pmb->js; j<=pmb->je; ++j) {
+      Real rho_code = pmb->phydro->w(IDN,k,j,i);
+      Real vr_code = pmb->phydro->w(IVX,k,j,i);
+      Real area = pmb->pcoord->GetFace1Area(k,j,i);
+
+      mdot_sum += -rho_code * vr_code * area;
+    }
+  }
+  return mdot_sum * mdot_scale;
+}
+
+void MeshBlock::InitUserMeshBlockData(ParameterInput *pin) {
+  if (wb_mode > 0) {
+    // One residual per VL2 stage: they differ, the predictor reconstructing with donor
+    // cell and the corrector with xorder. [2] flags which of the two is known.
+    AllocateRealUserMeshBlockDataField(3);
+    ruser_meshblock_data[0].NewAthenaArray(NHYDRO, ncells3, ncells2, ncells1);
+    ruser_meshblock_data[1].NewAthenaArray(NHYDRO, ncells3, ncells2, ncells1);
+    ruser_meshblock_data[2].NewAthenaArray(2);
+    ruser_meshblock_data[2](0) = 0.0;
+    ruser_meshblock_data[2](1) = 0.0;
+    if (wb_mode == 2) {
+      std::string name = wb_file + ".block" + std::to_string(gid) + ".bin";
+      std::ifstream f(name.c_str(), std::ios::binary);
+      if (!f) {
+        std::stringstream msg;
+        msg << "### FATAL ERROR in MeshBlock::InitUserMeshBlockData" << std::endl
+            << "wb_mode = file, but " << name << " cannot be read." << std::endl
+            << "Run the same grid once with wb_mode = measure first." << std::endl;
+        ATHENA_ERROR(msg);
+      }
+      for (int n = 0; n < 2; ++n) {
+        f.read(reinterpret_cast<char*>(ruser_meshblock_data[n].data()),
+               ruser_meshblock_data[n].GetSizeInBytes());
+      }
+      ruser_meshblock_data[2](0) = 1.0;
+      ruser_meshblock_data[2](1) = 1.0;
+    }
+  }
+  AllocateUserOutputVariables(7);
+  SetUserOutputVariableName(0, "f_grav");
+  SetUserOutputVariableName(1, "f_centr");
+  SetUserOutputVariableName(2, "f_press");
+  SetUserOutputVariableName(3, "f_sum");
+  SetUserOutputVariableName(4, "wb_dn");     // the measured residual, per variable
+  SetUserOutputVariableName(5, "wb_m1");
+  SetUserOutputVariableName(6, "wb_en");
+}
+
+// Radial force balance per unit mass, written as uov: gravity, centrifugal, pressure
+// gradient and their sum.
+void MeshBlock::UserWorkBeforeOutput(ParameterInput *pin) {
+  for (int k=ks; k<=ke; ++k) {
+    for (int j=js; j<=je; ++j) {
+      for (int i=is; i<=ie; ++i) {
+        Real r     = pcoord->x1v(i);
+        Real rho   = phydro->w(IDN,k,j,i);
+        Real press = phydro->w(IPR,k,j,i);
+        Real v_phi = phydro->w(IVY,k,j,i);
+
+        // Gravity
+        Real f_grav = -beta_param / (r * r);
+
+        // Centrifugal
+        Real f_centr = v_phi * v_phi / r;
+
+        // Pressure gradient -(1/rho) dp/dr, centred away from the block edges
+        Real dPdr;
+        if (i > is && i < ie) {
+          Real r_p = pcoord->x1v(i+1);
+          Real r_m = pcoord->x1v(i-1);
+          Real P_p = phydro->w(IPR,k,j,i+1);
+          Real P_m = phydro->w(IPR,k,j,i-1);
+          dPdr = (P_p - P_m) / (r_p - r_m);
+        } else if (i == is) {
+          Real r_p = pcoord->x1v(i+1);
+          Real P_p = phydro->w(IPR,k,j,i+1);
+          dPdr = (P_p - press) / (r_p - r);
+        } else {
+          Real r_m = pcoord->x1v(i-1);
+          Real P_m = phydro->w(IPR,k,j,i-1);
+          dPdr = (press - P_m) / (r - r_m);
+        }
+        Real f_press = -(1.0 / std::max(rho, rho_floor)) * dPdr;
+
+        // Net radial force
+        Real f_sum = f_grav + f_centr + f_press;
+
+        user_out_var(0,k,j,i) = f_grav;
+        user_out_var(1,k,j,i) = f_centr;
+        user_out_var(2,k,j,i) = f_press;
+        user_out_var(3,k,j,i) = f_sum;
+
+        if (wb_mode > 0 && ruser_meshblock_data[2](1) > 0.0) {
+          user_out_var(4,k,j,i) = ruser_meshblock_data[1](IDN,k,j,i);
+          user_out_var(5,k,j,i) = ruser_meshblock_data[1](IM1,k,j,i);
+          user_out_var(6,k,j,i) = ruser_meshblock_data[1](IEN,k,j,i);
+        } else {
+          user_out_var(4,k,j,i) = 0.0;
+          user_out_var(5,k,j,i) = 0.0;
+          user_out_var(6,k,j,i) = 0.0;
+        }
+      }
+    }
+  }
+}
+
+// Inner radial boundary: zero-gradient rho and p, v_r <= 0 only, v_phi ~ r^(-1/2) so the
+// ghost zones stay balanced.
+void InnerX1OutflowBC(MeshBlock *pmb, Coordinates *pco, AthenaArray<Real> &prim,
+                   FaceField &b, Real time, Real dt,
+                   int il, int iu, int jl, int ju, int kl, int ku, int ngh) {
+  for (int k=kl; k<=ku; ++k) {
+    for (int j=jl; j<=ju; ++j) {
+      for (int i=1; i<=ngh; ++i) {
+        Real scale = std::sqrt(pco->x1v(il) / pco->x1v(il-i));
+        prim(IDN,k,j,il-i) = prim(IDN,k,j,il);
+        prim(IVX,k,j,il-i) = std::min(prim(IVX,k,j,il), 0.0); // diode: only v_r <= 0
+        prim(IVY,k,j,il-i) = prim(IVY,k,j,il) * scale;
+        prim(IVZ,k,j,il-i) = prim(IVZ,k,j,il);
+        prim(IPR,k,j,il-i) = prim(IPR,k,j,il);
+      }
+    }
+  }
+  return;
+}
+
+// Outer radial boundary: as the inner, with v_r >= 0.
+void OuterX1OutflowBC(MeshBlock *pmb, Coordinates *pco, AthenaArray<Real> &prim,
+                   FaceField &b, Real time, Real dt,
+                   int il, int iu, int jl, int ju, int kl, int ku, int ngh) {
+  for (int k=kl; k<=ku; ++k) {
+    for (int j=jl; j<=ju; ++j) {
+      for (int i=1; i<=ngh; ++i) {
+        Real scale = std::sqrt(pco->x1v(iu) / pco->x1v(iu+i));
+        prim(IDN,k,j,iu+i) = prim(IDN,k,j,iu);
+        prim(IVX,k,j,iu+i) = std::max(prim(IVX,k,j,iu), 0.0); // diode: only v_r >= 0
+        prim(IVY,k,j,iu+i) = prim(IVY,k,j,iu) * scale;
+        prim(IVZ,k,j,iu+i) = prim(IVZ,k,j,iu);
+        prim(IPR,k,j,iu+i) = prim(IPR,k,j,iu);
+      }
+    }
+  }
+  return;
+}
