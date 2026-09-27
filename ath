@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+# ath: build, run, watch and judge simulations in this tree. `./ath --help`.
+root="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"
+ATH_ROOT="$root" PYTHONPATH="$root/tools/ath${PYTHONPATH:+:$PYTHONPATH}" exec python3 -m ath "$@"
