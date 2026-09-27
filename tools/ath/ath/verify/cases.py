@@ -319,7 +319,9 @@ def analyse(ctx, runs: dict, profile: str) -> list[dict]:
     # spatial convergence of the radial profile and of the mass drift
     levels = [n for n in (64, 128, 256, 512) if f"grid{n}" in runs]
     missing = done(*[f"grid{n}" for n in levels])
-    if missing:
+    if not levels:
+        pass
+    elif missing:
         out.append(row("convergence", "spatial", "no data", None, f"not completed: {', '.join(missing)}"))
     else:
         profs = []
@@ -401,10 +403,10 @@ def analyse(ctx, runs: dict, profile: str) -> list[dict]:
             out.append(row("conservation", f"{col} over 100 orbits",
                            "ok" if abs(drift) < 1e-4 else "FAIL", drift,
                            f"|dm/m0| = {abs(drift):.2e} (healthy below 1e-4)"))
-    out.append(row("conservation", "mass budget through the boundaries", "no data", None,
-                   "needs the mass flux through both radial boundaries in the history; "
-                   "the generator writes only the inner one (mdot_in)")
-               if not decl.get("budget") else row("conservation", "budget", "info", None, "see budget"))
+    if "long" in runs and not decl.get("budget"):
+        out.append(row("conservation", "mass budget through the boundaries", "no data", None,
+                       "needs the mass flux through both radial boundaries in the history; "
+                       "the generator writes only the inner one (mdot_in)"))
 
     if "viscous" in runs:
         if done("viscous"):
@@ -430,16 +432,12 @@ def analyse(ctx, runs: dict, profile: str) -> list[dict]:
             out.append(row("instability", f"PP growth m = {m}", "no data", None, status.get(n)))
             continue
         from ..analysis import RunData
-        rd = RunData(runs[n])
-        md = rd.modes(mmax=max(m, 4))
-        a = md["A"][:, m - 1]
-        t = md["orbits"]
-        win = (a > 5 * a[0]) & (a < 0.02) if a[0] > 0 else (a < 0.02)
-        if win.sum() < 5 or np.log(a[win].max() / a[win].min()) < 2:
-            out.append(row("instability", f"PP growth m = {m}", "warn", None,
-                           f"fewer than two e-foldings below the linear ceiling ({win.sum()} snapshots)"))
+        g = RunData(runs[n]).growth(m)
+        if g["efolds"] < 2:
+            out.append(row("instability", f"PP growth m = {m}", "warn", g["rate"],
+                           f"{g['efolds']:.1f} e-foldings below the linear ceiling: too few to fit"))
             continue
-        rate = np.polyfit(t[win], np.log(a[win]), 1)[0]
+        rate = g["rate"]
         pn = runs[n].spec()["params"]
         th = pr.theory.ppi_fastest(pn, pr.derive(pn), m)["efolds_per_orbit"]
         err = rate / th - 1
