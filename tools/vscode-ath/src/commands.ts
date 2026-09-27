@@ -1,0 +1,880 @@
+// Every command the views, the dashboard and the palette call. A command takes whatever
+// it was invoked with (a tree node, a run directory, a Uri) or asks.
+
+import { execFile } from 'child_process';
+import * as fs from 'fs';
+import * as path from 'path';
+import * as vscode from 'vscode';
+import { Ath } from './ath';
+import { AthinputSupport } from './athinput';
+import { Dashboards } from './dashboard';
+import { RunInfo, allRuns, fmtDuration, fmtNum, outcome, parseJson } from './model';
+import { Monitor } from './monitor';
+import { Problems, ProblemsTree, StudiesTree } from './problemsTree';
+import { statusIcon } from './runsTree';
+
+interface Target {
+	kind: 'run' | 'sweep' | 'verify';
+	dir: string;
+	name: string;
+	id: string;
+	run?: RunInfo;
+}
+
+const FIELDS = ['rho', 'press', 'vel1', 'vel2', 'vel3', 'cs', 'mach', 'speed', 'T', 'entropy', 'l', 'omega',
+	'mom1', 'mom2', 'mom3'];
+
+export class Commands {
+	constructor(private ctx: vscode.ExtensionContext, private ath: Ath, private monitor: Monitor,
+		private dashboards: Dashboards, private problems: Problems, private athinput: AthinputSupport,
+		private views: { problems: ProblemsTree; studies: StudiesTree }) {}
+
+	register(): void {
+		const c = (id: string, fn: (...a: any[]) => unknown) =>
+			this.ctx.subscriptions.push(vscode.commands.registerCommand(id, async (...a: any[]) => {
+				try {
+					await fn.apply(this, a);
+				} catch (e: any) {
+					vscode.window.showErrorMessage(`ath: ${e.message ?? e}`);
+				}
+			}));
+		c('ath.refresh', this.refresh);
+		c('ath.runProblem', this.runProblem);
+		c('ath.openDashboard', this.openDashboard);
+		c('ath.check', this.check);
+		c('ath.redraw', this.redraw);
+		c('ath.draw', this.draw);
+		c('ath.movie', this.movie);
+		c('ath.stop', this.stop);
+		c('ath.resume', this.resume);
+		c('ath.rerun', this.rerun);
+		c('ath.compare', this.compare);
+		c('ath.reveal', this.reveal);
+		c('ath.copyId', this.copyId);
+		c('ath.followLog', this.followLog);
+		c('ath.attach', this.attach);
+		c('ath.showActive', this.showActive);
+		c('ath.verifyQuick', this.verifyQuick);
+		c('ath.verifyFull', this.verifyFull);
+		c('ath.theory', this.theory);
+		c('ath.theoryAudit', this.theoryAudit);
+		c('ath.previewInput', this.previewInput);
+		c('ath.launchPlan', this.launchPlan);
+		c('ath.newStudy', this.newStudy);
+		c('ath.newProblem', this.newProblem);
+		c('ath.variantStatus', this.variantStatus);
+		c('ath.doctor', this.doctor);
+		c('ath.lint', this.lint);
+		c('ath.openFile', this.openFile);
+		c('ath.openExternal', this.openExternal);
+	}
+
+	// -- targets -----------------------------------------------------------------------------
+
+	private target(arg: any): Target | undefined {
+		let dir: string | undefined;
+		if (typeof arg === 'string') {
+			dir = arg;
+		} else if (arg instanceof vscode.Uri) {
+			dir = arg.fsPath;
+		} else if (arg?.t === 'run') {
+			dir = arg.run.dir;
+		} else if (arg?.t === 'group') {
+			dir = arg.group.dir;
+		}
+		if (!dir) {
+			return undefined;
+		}
+		const run = this.monitor.findRun(dir);
+		if (run) {
+			return { kind: 'run', dir, name: run.name, id: run.id, run };
+		}
+		const g = this.monitor.findGroup(dir);
+		if (g) {
+			return { kind: g.kind, dir, name: g.name, id: g.id };
+		}
+		return undefined;
+	}
+
+	private async pickRun(arg: any, prompt: string, onlyRuns = true): Promise<Target | undefined> {
+		const t = this.target(arg);
+		if (t && (!onlyRuns || t.kind === 'run')) {
+			return t;
+		}
+		const s = this.monitor.snapshot;
+		const items: (vscode.QuickPickItem & { dir?: string })[] = [];
+		const act = this.monitor.active();
+		const push = (r: RunInfo) => items.push({ label: r.name, description: `${outcome(r)} · ${r.problem}`,
+			detail: this.ath.rel(r.dir), dir: r.dir, iconPath: statusIcon(outcome(r)) });
+		if (act.length) {
+			items.push({ label: 'active', kind: vscode.QuickPickItemKind.Separator });
+			act.forEach(push);
+		}
+		items.push({ label: 'runs', kind: vscode.QuickPickItemKind.Separator });
+		s.runs.filter(r => !act.includes(r)).slice(0, 60).forEach(push);
+		if (!onlyRuns) {
+			for (const g of [...s.sweeps, ...s.verify].slice(0, 30)) {
+				items.push({ label: g.name, description: `${g.kind} · ${g.status}`, detail: this.ath.rel(g.dir),
+					dir: g.dir, iconPath: statusIcon(g.status) });
+			}
+		}
+		const pick = await vscode.window.showQuickPick(items, { placeHolder: prompt, matchOnDetail: true });
+		return pick?.dir ? this.target(pick.dir) : undefined;
+	}
+
+	// -- running -----------------------------------------------------------------------------
+
+	private refresh(): void {
+		this.monitor.refresh();
+		this.problems.invalidate();
+		this.views.studies.refresh();
+		this.athinput.invalidate();
+	}
+
+	private async pickProblem(prompt: string): Promise<{ problem: string; variant?: string } | undefined> {
+		const items: (vscode.QuickPickItem & { problem: string; variant?: string })[] = [];
+		for (const name of this.problems.names()) {
+			const info = await this.problems.get(name).catch(() => undefined);
+			items.push({ label: name, description: info?.title, problem: name, iconPath: new vscode.ThemeIcon('symbol-class') });
+			for (const v of info?.variants ?? []) {
+				items.push({ label: `${name}:${v.variant}`, description: `${v.file}.cpp`, problem: name, variant: v.variant,
+					iconPath: new vscode.ThemeIcon('git-branch') });
+			}
+		}
+		if (items.length === 1) {
+			return items[0];
+		}
+		return vscode.window.showQuickPick(items, { placeHolder: prompt });
+	}
+
+	// The parameter form: every parameter with its value, a click changes one, typing
+	// `key=value ...` sets several; raw input keys (block/key=value) pass through to ath.
+	private async form(problem: string, variant: string | undefined, base: Record<string, unknown>,
+		title: string, changes: Map<string, string>, focus?: string): Promise<{ changes: Map<string, string>; tag: string } | 'dry' | undefined> {
+		const info = await this.problems.get(problem);
+		let tag = '';
+		const params = Object.values(info.params);
+		const edit = async (name: string) => {
+			const p = info.params[name];
+			const now = changes.get(name) ?? String(base[name] ?? p?.default ?? '');
+			const v = await vscode.window.showInputBox({ title: `${name}${p?.unit ? ` [${p.unit}]` : ''}`, value: now,
+				prompt: p ? `${p.doc} (${p.kind}; default ${fmtNum(p.default)})` : 'raw input key',
+				validateInput: s => typeof p?.default === 'number' && s.trim() && isNaN(Number(s)) ? 'a number' : undefined });
+			if (v === undefined) {
+				return;
+			}
+			if (p && v.trim() === String(p.default) && base[name] === p.default) {
+				changes.delete(name);
+			} else {
+				changes.set(name, v.trim());
+			}
+		};
+		if (focus) {
+			await edit(focus);
+		}
+		for (;;) {
+			const qp = vscode.window.createQuickPick<vscode.QuickPickItem & { act?: string; name?: string }>();
+			qp.title = title;
+			qp.placeholder = 'pick a parameter to change, or type key=value … and Enter';
+			qp.matchOnDescription = true;
+			const summary = [...changes].map(([k, v]) => `${k}=${v}`).join(' ') || 'defaults';
+			const head = [
+				{ label: '$(play) Start', description: summary + (tag ? ` · tag ${tag}` : ''), act: 'start', alwaysShow: true },
+				{ label: '$(checklist) Checks and estimate', description: 'dry run: nothing starts', act: 'dry', alwaysShow: true },
+				{ label: '$(tag) Tag', description: tag || 'a few words for the run name', act: 'tag', alwaysShow: true },
+			];
+			const body: (vscode.QuickPickItem & { name?: string })[] = [];
+			for (const kind of ['physical', 'numerical', 'run', 'build']) {
+				const ps = params.filter(p => p.kind === kind);
+				if (!ps.length) {
+					continue;
+				}
+				body.push({ label: kind, kind: vscode.QuickPickItemKind.Separator });
+				for (const p of ps) {
+					const ch = changes.get(p.name);
+					const v = ch ?? fmtNum(base[p.name] ?? p.default);
+					body.push({ label: `${ch !== undefined ? '$(circle-filled) ' : ''}${p.name}`, name: p.name,
+						description: `${v}${p.unit ? ' ' + p.unit : ''}${ch !== undefined ? `  (was ${fmtNum(base[p.name] ?? p.default)})` : ''}`,
+						detail: p.doc });
+				}
+			}
+			qp.items = [...head, ...body];
+			const typed = (s: string) => {
+				if (/\S+=\S+/.test(s)) {
+					qp.items = [{ label: `$(edit) set ${s.trim()}`, act: 'set', alwaysShow: true }, ...head, ...body];
+				} else {
+					qp.items = [...head, ...body];
+				}
+			};
+			qp.onDidChangeValue(typed);
+			const choice = await new Promise<(vscode.QuickPickItem & { act?: string; name?: string }) | undefined>(res => {
+				qp.onDidAccept(() => res(qp.selectedItems[0] ?? (qp.value.includes('=') ? { label: '', act: 'set' } : undefined)));
+				qp.onDidHide(() => res(undefined));
+				qp.show();
+			});
+			const value = qp.value;
+			qp.dispose();
+			if (!choice) {
+				return undefined;
+			}
+			if (choice.act === 'start') {
+				return { changes, tag };
+			}
+			if (choice.act === 'dry') {
+				await this.dryRun(problem, variant, changes);
+				continue;
+			}
+			if (choice.act === 'tag') {
+				tag = (await vscode.window.showInputBox({ title: 'tag', value: tag,
+					validateInput: s => /^[\w.-]*$/.test(s) ? undefined : 'letters, digits, . _ -' })) ?? tag;
+				continue;
+			}
+			if (choice.act === 'set') {
+				for (const kv of value.trim().split(/\s+/)) {
+					const [k, ...v] = kv.split('=');
+					if (k && v.length) {
+						changes.set(k, v.join('='));
+					}
+				}
+				continue;
+			}
+			if (choice.name) {
+				await edit(choice.name);
+			}
+		}
+	}
+
+	private args(problem: string, variant: string | undefined, changes: Map<string, string>): string[] {
+		return [problem, ...(variant ? ['--variant', variant] : []), ...[...changes].map(([k, v]) => `${k}=${v}`)];
+	}
+
+	private async dryRun(problem: string, variant: string | undefined, changes: Map<string, string>): Promise<void> {
+		const d = await this.ath.json(['run', ...this.args(problem, variant, changes), '--dry-run']);
+		const bad = (d.checks as string[][]).filter(c => c[0] !== 'ok');
+		const e = d.estimate ?? {};
+		const mb = e.bytes ? `${(e.bytes / 1e6).toFixed(0)} MB` : '?';
+		const est = `~${fmtDuration(e.seconds)} alone, ${mb} of output, ${fmtNum(e.cycles ?? 0)} cycles`;
+		this.ath.output.appendLine(`dry run ${problem}: ${est}`);
+		(d.checks as string[][]).forEach(c => this.ath.output.appendLine(`  ${c[0].padEnd(4)}  ${c[1]}: ${c[2]}`));
+		const items: vscode.QuickPickItem[] = [
+			{ label: `$(clock) ${est}` },
+			...(d.checks as string[][]).map(c => ({ label: `${c[0] === 'ok' ? '$(pass)' : c[0] === 'warn' ? '$(warning)' : '$(error)'} ${c[1]}`,
+				description: c[2] })),
+		];
+		await vscode.window.showQuickPick(items, { title: bad.length ? `${bad.length} check(s) not ok` : 'every check ok',
+			placeHolder: 'Esc to go back to the form' });
+	}
+
+	private async start(args: string[], label: string, force = false): Promise<void> {
+		const r = await vscode.window.withProgress({ location: vscode.ProgressLocation.Notification,
+			title: `ath: checking and building ${label}…`, cancellable: true },
+		(_p, token) => this.ath.run(['--json', 'run', ...args, ...(force ? ['--force'] : [])], token));
+		let d: any;
+		try {
+			d = parseJson(r.stdout);
+		} catch {
+			throw new Error((r.stderr || r.stdout).trim().split('\n').pop() || 'ath run failed');
+		}
+		if (d.error || !d.dir) {
+			const fails = (d.checks ?? []).filter((c: string[]) => c[0] === 'FAIL').map((c: string[]) => `${c[1]}: ${c[2]}`);
+			const msg = d.error ?? (fails.join('; ') || 'ath run did not start');
+			const pick = await vscode.window.showErrorMessage(msg, ...(fails.length && !force ? ['Run anyway'] : []));
+			if (pick === 'Run anyway') {
+				return this.start(args, label, true);
+			}
+			return;
+		}
+		this.monitor.refresh();
+		if (vscode.workspace.getConfiguration('ath').get<boolean>('dashboard.openAfterRun', true)) {
+			this.dashboards.open(d.dir);
+		}
+		const e = d.estimate ?? {};
+		vscode.window.showInformationMessage(`started ${path.basename(d.dir)}${e.seconds ? ` · ~${fmtDuration(e.seconds)}` : ''}`);
+	}
+
+	private async runProblem(arg?: any): Promise<void> {
+		let problem: string | undefined;
+		let variant: string | undefined;
+		let focus: string | undefined;
+		if (arg?.t === 'problem') {
+			problem = arg.name;
+		} else if (arg?.problem) {
+			problem = arg.problem;
+			variant = arg.variant;
+			focus = arg.focus;
+		}
+		if (!problem) {
+			const p = await this.pickProblem('which problem');
+			if (!p) {
+				return;
+			}
+			({ problem, variant } = p);
+		}
+		const info = await this.problems.get(problem);
+		const base = Object.fromEntries(Object.values(info.params).map(p => [p.name, p.default]));
+		const label = variant ? `${problem}:${variant}` : problem;
+		const res = await this.form(problem, variant, base, `Run ${label}`, new Map(), focus);
+		if (!res || res === 'dry') {
+			return;
+		}
+		await this.start([...this.args(problem, variant, res.changes), ...(res.tag ? ['--tag', res.tag] : [])], label);
+	}
+
+	private async rerun(arg?: any): Promise<void> {
+		const t = await this.pickRun(arg, 'run again: which run');
+		if (!t?.run) {
+			return;
+		}
+		const r = t.run;
+		const res = await this.form(r.problem, r.variant ?? undefined, r.params, `Run ${r.name} again with changes`, new Map());
+		if (!res || res === 'dry') {
+			return;
+		}
+		const d = await vscode.window.withProgress({ location: vscode.ProgressLocation.Notification, title: `ath: starting a rerun of ${r.name}…` },
+			() => this.ath.json(['rerun', r.dir, ...[...res.changes].map(([k, v]) => `${k}=${v}`), ...(res.tag ? ['--tag', res.tag] : [])]));
+		this.monitor.refresh();
+		if (d.dir) {
+			this.dashboards.open(d.dir);
+		}
+	}
+
+	private async launchPlan(uri?: vscode.Uri): Promise<void> {
+		const file = uri?.fsPath ?? vscode.window.activeTextEditor?.document.uri.fsPath;
+		if (!file || path.basename(file) !== 'plan.toml') {
+			throw new Error('open a plan.toml first');
+		}
+		await vscode.window.activeTextEditor?.document.save();
+		const dry = await this.ath.text(['sweep', file, '--dry-run'], 'ath: assessing the plan…');
+		const tail = dry.stdout.trim().split('\n').pop() ?? '';
+		const go = await vscode.window.showInformationMessage(`${tail}`, { modal: true,
+			detail: dry.code ? 'Some runs fail their checks: see the ath output.' : 'Every run passes its checks.' },
+		'Launch', 'Show table');
+		if (go === 'Show table') {
+			this.ath.output.show(true);
+			return;
+		}
+		if (go !== 'Launch') {
+			return;
+		}
+		const d = await this.ath.json(['sweep', file]);
+		this.monitor.refresh();
+		if (d.dir) {
+			this.dashboards.open(d.dir);
+		}
+	}
+
+	// -- judging and drawing -----------------------------------------------------------------
+
+	private async openDashboard(arg?: any): Promise<void> {
+		const t = await this.pickRun(arg, 'open the dashboard of', false);
+		if (t) {
+			this.dashboards.open(t.dir);
+		}
+	}
+
+	private async check(arg?: any): Promise<void> {
+		const t = await this.pickRun(arg, 'check which run', false);
+		if (!t) {
+			return;
+		}
+		const r = await this.ath.text(['check', t.dir], `ath: checking ${t.name}…`);
+		this.monitor.refresh();
+		const first = r.stdout.trim().split('\n')[0] ?? '';
+		const show = r.code ? vscode.window.showWarningMessage : vscode.window.showInformationMessage;
+		const pick = await show(first || `checked ${t.name}`, 'Dashboard', 'Details');
+		if (pick === 'Dashboard') {
+			this.dashboards.open(t.dir);
+		} else if (pick === 'Details') {
+			this.ath.output.show(true);
+		}
+	}
+
+	private async redraw(arg?: any): Promise<void> {
+		const t = await this.pickRun(arg, 'redraw the figures of', false);
+		if (!t) {
+			return;
+		}
+		const d = await vscode.window.withProgress({ location: vscode.ProgressLocation.Notification,
+			title: `ath: drawing ${t.name}…`, cancellable: true },
+		(_p, token) => this.ath.json(['vis', t.dir], token));
+		vscode.window.setStatusBarMessage(`$(graph) ${(d.figures ?? []).length} figures for ${t.name}`, 5000);
+		this.monitor.soon();
+	}
+
+	private async draw(arg?: any): Promise<void> {
+		const t = await this.pickRun(arg, 'draw a figure of');
+		if (!t?.run) {
+			return;
+		}
+		const kinds = [
+			{ label: 'map', description: '2D colour map; a 3D run is cut through a plane' },
+			{ label: 'deviation', description: 'departure from the azimuthal mean: modes made visible' },
+			{ label: 'profile', description: '1D cut or average along a coordinate' },
+			{ label: 'spacetime', description: 'azimuthal mean against time' },
+			{ label: 'history', description: '.hst columns against time' },
+			{ label: 'modes', description: 'azimuthal mode amplitudes with fitted growth' },
+			{ label: 'forces', description: 'radial force balance from the uov output' },
+			{ label: 'summary', description: 'one page' },
+		];
+		const kind = await vscode.window.showQuickPick(kinds, { title: `Draw ${t.name}`, placeHolder: 'what' });
+		if (!kind) {
+			return;
+		}
+		const args = ['vis', t.dir, kind.label];
+		if (['map', 'deviation', 'profile', 'spacetime', 'history'].includes(kind.label)) {
+			const f = await this.pickFields(t.run, kind.label);
+			if (f === undefined) {
+				return;
+			}
+			if (f.length) {
+				args.push('-f', f.join(','));
+			}
+		}
+		if (['map', 'deviation', 'profile'].includes(kind.label)) {
+			const frames = await vscode.window.showQuickPick([
+				{ label: '-1', description: 'the last snapshot' },
+				{ label: '0,mid,-1', description: 'first, middle, last' },
+				{ label: 'every:5', description: 'every fifth' },
+				{ label: 'custom…', description: 'index list, t=<model time> or o=<run units>' },
+			], { title: 'which snapshots' });
+			if (!frames) {
+				return;
+			}
+			let fr = frames.label;
+			if (fr === 'custom…') {
+				fr = (await vscode.window.showInputBox({ title: 'frames', placeHolder: '0,10,-1  or  o=5,o=10' })) ?? '';
+			}
+			if (fr && fr !== '-1') {
+				args.push('--frames', fr);
+			}
+		}
+		const extra = await vscode.window.showInputBox({ title: 'more options (optional)',
+			placeHolder: '--cmap viridis --scale log --r 0.4,5 --unwrap --vectors --norm azimuthal --at x1=1.0',
+			prompt: 'ath vis --help lists them all; Enter to draw' });
+		if (extra === undefined) {
+			return;
+		}
+		args.push(...(extra.match(/(?:[^\s']+|'[^']*')+/g) ?? []).map(s => s.replace(/^'|'$/g, '')));
+		const d = await vscode.window.withProgress({ location: vscode.ProgressLocation.Notification,
+			title: `ath: drawing ${kind.label} of ${t.name}…`, cancellable: true },
+		(_p, token) => this.ath.json(args, token));
+		const figs: string[] = d.figures ?? [];
+		for (const f of figs.slice(0, 4)) {
+			await this.openFile(f, figs.length > 1);
+		}
+		this.monitor.soon();
+	}
+
+	private async pickFields(r: RunInfo, kind: string): Promise<string[] | undefined> {
+		let names = FIELDS;
+		if (kind === 'history') {
+			const f = fs.readdirSync(path.join(r.dir, 'data')).find(x => x.endsWith('.hst'));
+			const head = f ? fs.readFileSync(path.join(r.dir, 'data', f), 'utf8').split('\n').slice(0, 3).join(' ') : '';
+			names = [...head.matchAll(/\[\d+\]=(\S+)/g)].map(m => m[1]).filter(n => n !== 'time');
+		}
+		const picked = await vscode.window.showQuickPick(names.map(n => ({ label: n, picked: false })),
+			{ title: `${kind}: which fields (none = the default set)`, canPickMany: true });
+		return picked?.map(p => p.label);
+	}
+
+	private async movie(arg?: any): Promise<void> {
+		const t = await this.pickRun(arg, 'animate which run');
+		if (!t?.run) {
+			return;
+		}
+		const kind = await vscode.window.showQuickPick([
+			{ label: 'map', description: 'colour map through time' },
+			{ label: 'deviation', description: 'departure from the azimuthal mean' },
+			{ label: 'profile', description: 'radial profile through time' },
+			{ label: 'forces', description: 'force balance through time (uov)' },
+		], { title: `Movie of ${t.name}` });
+		if (!kind) {
+			return;
+		}
+		const args = ['vis', t.dir, kind.label, '--movie'];
+		if (kind.label !== 'forces') {
+			const f = await this.pickFields(t.run, kind.label);
+			if (f === undefined) {
+				return;
+			}
+			if (f.length) {
+				args.push('-f', f.join(','));
+			}
+		}
+		const every = await vscode.window.showInputBox({ title: 'every Nth snapshot', value: '1',
+			validateInput: s => /^\d+$/.test(s) && +s > 0 ? undefined : 'a positive integer' });
+		if (!every) {
+			return;
+		}
+		if (every !== '1') {
+			args.push('--every', every);
+		}
+		const d = await vscode.window.withProgress({ location: vscode.ProgressLocation.Notification,
+			title: `ath: rendering a movie of ${t.name}…`, cancellable: true },
+		(_p, token) => this.ath.json(args, token));
+		const file = d.figures?.[0];
+		if (!file) {
+			return;
+		}
+		const pick = await vscode.window.showInformationMessage(`movie: ${this.ath.rel(file)}`, 'Play', 'Open in VS Code');
+		if (pick === 'Play') {
+			await this.openExternal(file);
+		} else if (pick === 'Open in VS Code') {
+			await vscode.commands.executeCommand('vscode.open', vscode.Uri.file(file));
+		}
+		this.monitor.soon();
+	}
+
+	private async compare(arg?: any): Promise<void> {
+		const t = await this.pickRun(arg, 'compare which run');
+		if (!t?.run) {
+			return;
+		}
+		const others = allRuns(this.monitor.snapshot).filter(r => r.dir !== t.dir)
+			.sort((a, b) => Number(b.problem === t.run!.problem) - Number(a.problem === t.run!.problem));
+		const picks = await vscode.window.showQuickPick(others.map(r => ({ label: r.name, description: `${outcome(r)} · ${r.problem}`,
+			detail: this.ath.rel(r.dir), dir: r.dir, iconPath: statusIcon(outcome(r)) })),
+		{ title: `Compare ${t.name} with`, canPickMany: true, matchOnDetail: true });
+		if (!picks?.length) {
+			return;
+		}
+		const d = await vscode.window.withProgress({ location: vscode.ProgressLocation.Notification, title: 'ath: comparing…' },
+			() => this.ath.json(['compare', t.dir, ...picks.map(p => p.dir)]));
+		const lines = [`# ${t.name} against ${picks.map(p => p.label).join(', ')}`, '', '## input differences', '',
+			'| key | ' + t.name + ' | other | run |', '|---|---|---|---|',
+			...(d.input_diff ?? []).map((r: unknown[]) => `| ${r.map(x => x ?? '—').join(' | ')} |`), ''];
+		for (const [k, v] of Object.entries(d)) {
+			if (k.startsWith('hst_vs_')) {
+				const h = v as any;
+				lines.push(`history against ${k.slice(7)}: ${h.rows} common rows, largest relative difference ${fmtNum(h.max_rel)} in ${h.column}`);
+			}
+		}
+		const doc = await vscode.workspace.openTextDocument({ content: lines.join('\n'), language: 'markdown' });
+		await vscode.window.showTextDocument(doc, { preview: true });
+		if (d.figure) {
+			await this.openFile(d.figure, true);
+		}
+	}
+
+	// -- control -------------------------------------------------------------------------------
+
+	private async stop(arg?: any): Promise<void> {
+		const t = this.target(arg) ?? await this.pickRunActive('stop which');
+		if (!t) {
+			return;
+		}
+		const what = t.kind === 'run' ? t.name : `${t.kind === 'sweep' ? 'campaign' : 'verification'} ${t.name} (every run in it)`;
+		const ok = await vscode.window.showWarningMessage(`Stop ${what}?`, { modal: true,
+			detail: 'Athena++ gets SIGTERM and writes its final dump; the run can be resumed from its last restart file.' }, 'Stop');
+		if (ok !== 'Stop') {
+			return;
+		}
+		const d = await this.ath.json(['stop', t.dir]);
+		vscode.window.setStatusBarMessage(`$(debug-stop) stopped: ${(d.stopped ?? []).join(', ') || 'nothing was running'}`, 6000);
+		this.monitor.refresh();
+	}
+
+	private async pickRunActive(prompt: string): Promise<Target | undefined> {
+		const act = this.monitor.active();
+		if (!act.length) {
+			vscode.window.showInformationMessage('nothing is running');
+			return undefined;
+		}
+		const pick = await vscode.window.showQuickPick(act.map(r => ({ label: r.name, description: r.status, dir: r.dir,
+			iconPath: statusIcon(r.status) })), { placeHolder: prompt });
+		return pick ? this.target(pick.dir) : undefined;
+	}
+
+	private async resume(arg?: any): Promise<void> {
+		const t = await this.pickRun(arg, 'resume which', false);
+		if (!t) {
+			return;
+		}
+		const args = ['resume', t.dir];
+		if (t.run?.status === 'collapsed') {
+			const go = await vscode.window.showWarningMessage(`${t.name} collapsed: ${t.run.reason ?? ''}`, { modal: true,
+				detail: 'Resuming continues from the last restart dump with the same input; it will collapse again unless something changed. "Run again…" starts a changed copy instead.' },
+			'Resume anyway', 'Run again with changes…');
+			if (go === 'Run again with changes…') {
+				return this.rerun(t.dir);
+			}
+			if (go !== 'Resume anyway') {
+				return;
+			}
+		}
+		if (t.kind === 'sweep') {
+			const pick = await vscode.window.showQuickPick([{ label: 'failed and stopped runs' },
+				{ label: 'collapsed runs too', flag: '--collapsed' }], { title: `Resume campaign ${t.name}` });
+			if (!pick) {
+				return;
+			}
+			if ((pick as any).flag) {
+				args.push((pick as any).flag);
+			}
+		}
+		const r = await this.ath.text(args, `ath: resuming ${t.name}…`);
+		if (r.code) {
+			const noDump = /restart/.test(r.stderr + r.stdout);
+			const pick = await vscode.window.showErrorMessage((r.stderr || r.stdout).trim().split('\n').pop() ?? 'resume failed',
+				...(noDump && t.kind === 'run' ? ['From scratch'] : []));
+			if (pick === 'From scratch') {
+				await this.ath.text(['resume', t.dir, '--from-scratch'], `ath: restarting ${t.name} from t = 0…`);
+			}
+		}
+		this.monitor.refresh();
+	}
+
+	private async showActive(): Promise<void> {
+		const s = this.monitor.snapshot;
+		const act = this.monitor.active();
+		const items: (vscode.QuickPickItem & { dir?: string })[] = [];
+		const row = (r: RunInfo) => {
+			const pct = r.progress.fraction !== undefined ? `${(100 * r.progress.fraction).toFixed(1)}%` : '';
+			const eta = r.status === 'running' && r.progress.eta_s ? `ETA ${fmtDuration(r.progress.eta_s)}` : '';
+			return { label: r.name, description: [outcome(r), pct, eta].filter(Boolean).join(' · '),
+				detail: r.parent ? `${r.parent.kind} ${path.basename(r.parent.dir)}` : r.problem, dir: r.dir, iconPath: statusIcon(outcome(r)) };
+		};
+		if (act.length) {
+			items.push({ label: 'active', kind: vscode.QuickPickItemKind.Separator }, ...act.map(row));
+		}
+		const groups = [...s.sweeps, ...s.verify].filter(g => g.status === 'running' || g.status === 'queued');
+		if (groups.length) {
+			items.push({ label: 'campaigns and verification', kind: vscode.QuickPickItemKind.Separator },
+				...groups.map(g => ({ label: g.name, description: g.status, dir: g.dir, iconPath: statusIcon(g.status) })));
+		}
+		items.push({ label: 'recent', kind: vscode.QuickPickItemKind.Separator }, ...s.runs.filter(r => !act.includes(r)).slice(0, 8).map(row));
+		const pick = await vscode.window.showQuickPick(items, { placeHolder: act.length ? `${act.length} active` : 'nothing active: recent runs' });
+		if (pick?.dir) {
+			this.dashboards.open(pick.dir);
+		}
+	}
+
+	private reveal(arg?: any): void {
+		const dir = this.target(arg)?.dir ?? (arg?.dir as string | undefined) ?? (arg?.t === 'study' ? arg.dir : undefined);
+		if (dir) {
+			vscode.commands.executeCommand('revealInExplorer', vscode.Uri.file(dir));
+		}
+	}
+
+	private copyId(arg?: any): void {
+		const t = this.target(arg);
+		if (t) {
+			vscode.env.clipboard.writeText(t.id);
+			vscode.window.setStatusBarMessage(`$(copy) ${t.id}`, 3000);
+		}
+	}
+
+	private async followLog(arg?: any): Promise<void> {
+		const t = await this.pickRun(arg, 'follow the log of');
+		if (!t) {
+			return;
+		}
+		const term = vscode.window.createTerminal({ name: `log: ${t.name}`, cwd: t.dir, iconPath: new vscode.ThemeIcon('output') });
+		term.show();
+		term.sendText(`tail -n 40 -F log.txt`);
+	}
+
+	private async attach(arg?: any): Promise<void> {
+		const t = await this.pickRun(arg, 'attach which run', false);
+		if (!t) {
+			return;
+		}
+		const d = await this.ath.json(['study', 'ls']);
+		const pick = await vscode.window.showQuickPick((d.studies ?? []).map((s: string[]) => ({ label: s[0], description: `${s[1]} · ${s[2]}`, detail: s[3] })).reverse(),
+			{ title: `Attach ${t.name} to a study` }) as vscode.QuickPickItem | undefined;
+		if (!pick) {
+			return;
+		}
+		await this.ath.text(['study', 'attach', pick.label, t.dir], `ath: attaching ${t.name}…`);
+		this.views.studies.refresh();
+		vscode.window.setStatusBarMessage(`$(link) ${t.name} → ${pick.label}`, 5000);
+	}
+
+	// -- problems, verification, theory -----------------------------------------------------
+
+	private async problemArg(arg: any, prompt: string): Promise<string | undefined> {
+		if (arg?.t === 'problem') {
+			return arg.name;
+		}
+		if (typeof arg === 'string' && this.problems.names().includes(arg)) {
+			return arg;
+		}
+		const names = this.problems.names();
+		return names.length === 1 ? names[0] : vscode.window.showQuickPick(names, { placeHolder: prompt });
+	}
+
+	private async verifyQuick(arg?: any): Promise<void> {
+		const p = await this.problemArg(arg, 'verify which problem');
+		if (p) {
+			this.ath.terminal(['verify', p], 'ath verify');
+		}
+	}
+
+	private async verifyFull(arg?: any): Promise<void> {
+		const p = await this.problemArg(arg, 'verify which problem');
+		if (!p) {
+			return;
+		}
+		const dry = await this.ath.text(['verify', p, '--full', '--dry-run'], 'ath: planning the full verification…');
+		const tail = dry.stdout.trim().split('\n').pop() ?? '';
+		const go = await vscode.window.showInformationMessage(`Full verification of ${p}: ${tail}`, { modal: true,
+			detail: 'It runs detached on the shared slots; a notification comes when REPORT.md is written.' }, 'Start', 'Show the cases');
+		if (go === 'Show the cases') {
+			this.ath.output.show(true);
+			return;
+		}
+		if (go !== 'Start') {
+			return;
+		}
+		const d = await this.ath.json(['verify', p, '--full']);
+		this.monitor.refresh();
+		if (d.dir) {
+			this.dashboards.open(d.dir);
+		}
+	}
+
+	private async theory(arg?: any): Promise<void> {
+		const p = await this.problemArg(arg, 'theory of which problem');
+		if (!p) {
+			return;
+		}
+		const r = await this.ath.text(['theory', p], `ath: predictions for ${p}…`);
+		const doc = await vscode.workspace.openTextDocument({ content: r.stdout || r.stderr, language: 'plaintext' });
+		await vscode.window.showTextDocument(doc, { preview: true });
+	}
+
+	private async theoryAudit(arg?: any): Promise<void> {
+		const p = await this.problemArg(arg, 'audit the theory of which problem');
+		if (p) {
+			this.ath.terminal(['theory', p, '--audit'], 'ath theory');
+		}
+	}
+
+	private async previewInput(arg?: any): Promise<void> {
+		let problem: string | undefined = arg?.t === 'problem' ? arg.name : undefined;
+		let variant: string | undefined;
+		if (!problem) {
+			const p = await this.pickProblem('input of which problem');
+			if (!p) {
+				return;
+			}
+			({ problem, variant } = p);
+		}
+		const kv = await vscode.window.showInputBox({ title: `Input for ${problem}${variant ? ':' + variant : ''}`,
+			placeHolder: 'alpha=0.01 nx1=256   (empty: the defaults)' });
+		if (kv === undefined) {
+			return;
+		}
+		const r = await this.ath.run(['input', problem, ...(variant ? ['--variant', variant] : []), ...kv.split(/\s+/).filter(Boolean)]);
+		if (r.code) {
+			throw new Error((r.stderr || r.stdout).trim().split('\n').pop());
+		}
+		const doc = await vscode.workspace.openTextDocument({ content: r.stdout, language: 'athinput' });
+		await vscode.window.showTextDocument(doc, { preview: true });
+	}
+
+	private async newStudy(): Promise<void> {
+		const slug = await vscode.window.showInputBox({ title: 'New study: short name', placeHolder: 'viscous-spreading',
+			validateInput: s => /^[a-z0-9][a-z0-9-]*$/.test(s) ? undefined : 'lowercase words joined by -' });
+		if (!slug) {
+			return;
+		}
+		const kind = await vscode.window.showQuickPick(['investigation', 'validation', 'campaign', 'verification', 'report'],
+			{ title: 'kind' });
+		if (!kind) {
+			return;
+		}
+		const title = await vscode.window.showInputBox({ title: 'title (the report language is fine)', value: slug.replace(/-/g, ' ') });
+		if (title === undefined) {
+			return;
+		}
+		const d = await this.ath.json(['study', 'new', slug, '--kind', kind, '--title', title]);
+		this.views.studies.refresh();
+		const dir = d.dir ?? d.study;
+		if (dir && fs.existsSync(path.join(dir, 'README.md'))) {
+			await this.openFile(path.join(dir, 'README.md'));
+		}
+	}
+
+	private async newProblem(): Promise<void> {
+		const name = await vscode.window.showInputBox({ title: 'New problem: name (also the generator file)',
+			validateInput: s => /^[a-z][a-z0-9_]*$/.test(s) ? undefined : 'lowercase, digits and _' });
+		if (!name) {
+			return;
+		}
+		const coord = await vscode.window.showQuickPick(['cartesian', 'cylindrical', 'spherical_polar'], { title: 'coordinates' });
+		if (!coord) {
+			return;
+		}
+		const from = await vscode.window.showQuickPick(['(empty template)', ...this.problems.names()], { title: 'start from' });
+		if (!from) {
+			return;
+		}
+		const args = ['new', name, '--coord', coord, ...(from.startsWith('(') ? [] : ['--from', from])];
+		const r = await this.ath.text(args, `ath: scaffolding ${name}…`, true);
+		if (!r.code) {
+			this.problems.invalidate();
+			await this.openFile(path.join(this.ath.root, 'problems', name, 'problem.toml'));
+		}
+	}
+
+	private async variantStatus(arg?: any): Promise<void> {
+		const p = arg?.problem ?? await this.problemArg(arg, 'variants of which problem');
+		if (p) {
+			await this.ath.text(['variant', 'status', p], `ath: variants of ${p}…`, true);
+		}
+	}
+
+	private async doctor(): Promise<void> {
+		const r = await this.ath.text(['doctor'], 'ath: checking the environment…', true);
+		if (r.code) {
+			vscode.window.showWarningMessage('ath doctor found problems: see the ath output');
+		}
+	}
+
+	private async lint(uri?: vscode.Uri): Promise<void> {
+		const doc = uri ? await vscode.workspace.openTextDocument(uri) : vscode.window.activeTextEditor?.document;
+		if (!doc) {
+			return;
+		}
+		if (doc.isDirty) {
+			await doc.save();
+		}
+		const n = await this.athinput.lint(doc);
+		vscode.window.setStatusBarMessage(n > 0 ? `$(warning) ath lint: ${n} finding(s)` : n === 0 ? '$(pass) ath lint: clean' : '$(error) ath lint failed', 5000);
+	}
+
+	// -- files -----------------------------------------------------------------------------------
+
+	async openFile(file: string, beside = false): Promise<void> {
+		if (!file) {
+			return;
+		}
+		if (!fs.existsSync(file)) {
+			vscode.window.showWarningMessage(`${this.ath.rel(file)} does not exist (yet)`);
+			return;
+		}
+		const uri = vscode.Uri.file(file);
+		const column = beside ? vscode.ViewColumn.Beside : undefined;
+		if (/\.(png|jpe?g|gif|svg|mp4|webm|pdf)$/i.test(file)) {
+			await vscode.commands.executeCommand('vscode.open', uri, column);
+		} else if (/\.md$/i.test(file)) {
+			await vscode.commands.executeCommand('markdown.showPreview', uri);
+		} else {
+			await vscode.window.showTextDocument(uri, { viewColumn: column, preview: true });
+		}
+	}
+
+	async openExternal(file: string): Promise<void> {
+		if (process.env.WSL_DISTRO_NAME) {
+			execFile('wslpath', ['-w', file], (err, out) => {
+				if (!err) {
+					execFile('explorer.exe', [out.trim()], () => undefined);
+				}
+			});
+			return;
+		}
+		await vscode.env.openExternal(vscode.Uri.file(file));
+	}
+}
+
