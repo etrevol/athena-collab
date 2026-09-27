@@ -25,12 +25,12 @@ def send(title: str, body: str) -> bool:
     exe = POWERSHELL if os.path.exists(POWERSHELL) else shutil.which("powershell.exe")
     if not exe:
         return False
-    clean = [s.replace("'", "`'").replace("\n", " ")[:200] for s in (title, body)]
+    clean = [s.replace("'", "''").replace("\n", " ")[:200] for s in (title, body)]
     script = _SCRIPT.format(title=clean[0], body=clean[1], app=APP)
     try:
-        subprocess.run([exe, "-NoProfile", "-NonInteractive", "-Command", script],
-                       capture_output=True, timeout=30)
-        return True
+        r = subprocess.run([exe, "-NoProfile", "-NonInteractive", "-Command", script],
+                           capture_output=True, timeout=30)
+        return r.returncode == 0
     except (OSError, subprocess.TimeoutExpired):
         return False
 
