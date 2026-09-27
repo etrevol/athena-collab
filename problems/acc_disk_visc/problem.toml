@@ -1,0 +1,57 @@
+[problem]
+title = "Papaloizou-Pringle torus with alpha viscosity, 2D (r, phi)"
+pgen = "acc_disk_visc"
+configure = ["--coord=cylindrical"]
+coordinates = "cylindrical"
+template = "athinput.template"
+time_unit = "orbit"               # one orbital period at r_center
+figures = ["history", "profiles", "polar", "modes"]
+
+# kind: physical  - the model being simulated
+#       numerical - must not change the answer; ath verify scans these for a plateau
+#       run       - length, grid, output
+#       build     - configure-time; a different value is a different binary
+[params]
+M_bh       = { default = 4.5e7,   unit = "M_sun",  kind = "physical",  doc = "black hole mass" }
+T_0        = { default = 5.0e4,   unit = "K",      kind = "physical",  doc = "reference temperature; sets the unit system, not the gas temperature" }
+mu         = { default = 0.6,     unit = "",       kind = "physical",  doc = "mean molecular weight; fixed by T_0 (0.6 ionised, 2.3 molecular)" }
+chi        = { default = 500.0,   unit = "",       kind = "physical",  doc = "r_0 / r_g" }
+rho_0      = { default = 1.0e-13, unit = "g/cm^3", kind = "physical",  doc = "density unit" }
+gamma      = { default = 1.3,     unit = "",       kind = "physical",  doc = "adiabatic index" }
+r_center   = { default = 1.0,     unit = "r_0",    kind = "physical",  doc = "radius of the density maximum" }
+C_prime    = { default = 0.2,     unit = "",       kind = "physical",  doc = "torus size parameter, 0 < C' < 0.5" }
+alpha      = { default = 0.0,     unit = "",       kind = "physical",  doc = "Shakura-Sunyaev alpha; 0 is inviscid" }
+
+rho_atm      = { default = 1.0e-4,  unit = "rho_0", kind = "numerical", doc = "ambient density" }
+t_atm_frac   = { default = 1.0,     unit = "",      kind = "numerical", doc = "ambient p/rho in units of the torus mid-plane value" }
+visc_rho_cut = { default = 0.0,     unit = "rho_0", kind = "numerical", doc = "density below which viscosity is tapered off; 0 = 10 rho_atm" }
+dfloor       = { default = 1.0e-12, unit = "rho_0", kind = "numerical", doc = "density floor" }
+pfloor       = { default = 1.0e-10, unit = "",      kind = "numerical", doc = "pressure floor" }
+pad_in       = { default = 0.62,    unit = "",      kind = "numerical", doc = "x1min = pad_in * r_in" }
+pad_out      = { default = 1.25,    unit = "",      kind = "numerical", doc = "x1max = pad_out * r_out" }
+cfl          = { default = 0.4,     unit = "",      kind = "numerical", doc = "Courant number" }
+xorder       = { default = 2,       unit = "",      kind = "numerical", doc = "reconstruction order; 2 = PLM (3 needs nghost > 2 and overshoots the torus edge)" }
+integrator   = { default = "vl2",   unit = "",      kind = "numerical", doc = "time integrator" }
+
+orbits        = { default = 100.0, unit = "orbit", kind = "run", doc = "run length" }
+frames        = { default = 101,   unit = "",      kind = "run", doc = "prim snapshots, evenly spaced, including t = 0" }
+uov_frames    = { default = 0,     unit = "",      kind = "run", doc = "force-balance snapshots (uov); 0 = none, they are larger than prim" }
+hst_per_orbit = { default = 20.0,  unit = "1/orbit", kind = "run", doc = "history rows per orbit" }
+restart_every = { default = 10.0,  unit = "orbit", kind = "run", doc = "restart dump cadence; 0 = none, and then the run cannot be resumed" }
+nx1           = { default = 128,   unit = "",      kind = "run", doc = "radial cells" }
+nx2           = { default = 128,   unit = "",      kind = "run", doc = "azimuthal cells" }
+mb1           = { default = 0,     unit = "",      kind = "run", doc = "MeshBlock radial size; 0 = whole grid" }
+mb2           = { default = 0,     unit = "",      kind = "run", doc = "MeshBlock azimuthal size; 0 = whole grid" }
+digits        = { default = 8,     unit = "",      kind = "run", doc = "significant digits in .tab snapshots" }
+
+flux   = { default = "hllc", unit = "", kind = "build", doc = "Riemann solver" }
+nghost = { default = 2,      unit = "", kind = "build", doc = "ghost zones" }
+mpi    = { default = 0,      unit = "", kind = "build", doc = "MPI ranks; 0 = serial build" }
+
+# What ath verify may rely on. Every entry buys a family of checks.
+[verify]
+equilibrium = true                  # the initial state is a steady solution at alpha = 0
+symmetry = "axisymmetric"           # the initial state does not depend on phi
+srq = ["disk_mass", "sigma_profile"]
+conserved = { mass = "mass" }       # built-in .hst column of a quantity conserved up to boundary fluxes
+inviscid = { alpha = 0.0 }          # overrides that make the problem conservative
