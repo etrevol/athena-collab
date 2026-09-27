@@ -9,17 +9,20 @@ problem_id = acc_disk_visc  # basename of output filenames
 file_type   = tab           # output format
 variable    = prim          # variables to be output
 dt          = {out1_dt}     # time increment between outputs
+dcycle      = -1            # cycle increment between outputs (-1 = unused)
 data_format = {tab_format}  # output format specifier
 
 <output2>
 file_type   = tab           # output format
 variable    = uov           # variables to be output
 dt          = {out2_dt}     # time increment between outputs
+dcycle      = -1            # cycle increment between outputs (-1 = unused)
 data_format = {tab_format}  # output format specifier
 
 <output3>
 file_type   = hst           # output format
 dt          = {out3_dt}     # time increment between outputs
+dcycle      = -1            # cycle increment between outputs (-1 = unused)
 data_format = %24.16e       # output format specifier
 
 <output4>

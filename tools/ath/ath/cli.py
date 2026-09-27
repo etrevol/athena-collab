@@ -256,12 +256,14 @@ def cmd_status(tree, a, out):
             live = e.run.is_live()
             pg = e.run.progress()
             dt_drop = (pg["dt0"] / pg["dt"]) if pg.get("dt0") and pg.get("dt") else None
-            row = [e.id if not e.run.spec().get("sweep") else f"{e.run.spec()['sweep']}/{e.id}",
+            spec = e.run.spec()
+            parent = spec.get("sweep") or spec.get("verify")
+            row = [f"{parent}/{e.id}" if parent else e.id,
                    s if (live or s != "running") else "lost",
                    f"{100 * pg['fraction']:.1f}%" if pg.get("fraction") is not None else "-",
                    f"{pg['orbits']:.2f}" if pg.get("orbits") is not None else "-",
                    f"{dt_drop:.1f}x" if dt_drop else "-",
-                   f"{pg['cycles_per_time'] * e.run.spec().get('time_unit', 1):.3g}"
+                   f"{pg['cycles_per_time'] * spec.get('time_unit', 1):.3g}"
                    if pg.get("cycles_per_time") else "-",
                    fmt_s(pg.get("eta_s"))]
             rows.append(row)
@@ -679,6 +681,11 @@ def cmd_schedule(tree, a, out):
     return 0
 
 
+def cmd_verify_detached(tree, a, out):
+    from .verify import cli as vcli
+    return vcli.main_detached(tree, a.dir)
+
+
 def cmd_hook(tree, a, out):
     from . import hooks
     return hooks.run(tree, a.name, a.args)
@@ -805,6 +812,9 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--restart")
     p = sub.add_parser("_schedule")
     p.set_defaults(fn=cmd_schedule)
+    p.add_argument("dir")
+    p = sub.add_parser("_verify")
+    p.set_defaults(fn=cmd_verify_detached)
     p.add_argument("dir")
     p = sub.add_parser("_hook")
     p.set_defaults(fn=cmd_hook)
