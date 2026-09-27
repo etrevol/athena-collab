@@ -38,6 +38,7 @@ def run(tree, a, out):
         pid = engine.launch_detached(tree, vdir)
         out.say(f"  running detached (pid {pid}); REPORT.md appears when it ends; ath status shows the cases")
         out.put("verify", vdir.name)
+        out.put("dir", str(vdir))
         return out.done()
 
     def progress(st):
@@ -49,6 +50,7 @@ def run(tree, a, out):
     if not out.as_json:
         print()
     result = engine.finish(tree, vdir)
+    engine._state(vdir, status="done", ended=engine.runs.now())
     return _print(tree, out, vdir, result)
 
 

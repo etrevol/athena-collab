@@ -2,6 +2,7 @@
 
     results/verify/<YYYYMMDD-HHMMSS>-<problem>-<profile>/
       verify.json    problem, profile, the cases and their dependencies
+      status.json    the orchestrating process and whether it is still at work
       cases/<name>/  one ath run per case, in the usual format (no figures)
       REPORT.md      verdict per check, in Ukrainian; results.json for machines
 """
@@ -13,6 +14,7 @@ import json
 import os
 import pathlib
 import shutil
+import signal
 import subprocess
 import sys
 import time
@@ -57,6 +59,32 @@ def create(tree: Tree, problem: str, profile: str, only: list[str] | None = None
     return vdir
 
 
+def _state(vdir: pathlib.Path, **fields) -> dict:
+    p = vdir / "status.json"
+    st = json.loads(p.read_text()) if p.is_file() else {}
+    st.update(fields)
+    p.write_text(json.dumps(st, indent=2))
+    return st
+
+
+def stop(vdir: pathlib.Path) -> list[str]:
+    """Stop the orchestrator first, so it starts nothing new, then every live case."""
+    p = vdir / "status.json"
+    pid = (json.loads(p.read_text()) if p.is_file() else {}).get("pid")
+    if pid and pid != os.getpid() and runs._alive(pid):
+        os.kill(pid, signal.SIGTERM)
+    stopped = []
+    for n, r in case_runs(vdir).items():
+        s = r.status().get("status")
+        if s == "running" and runs.stop(r):
+            stopped.append(n)
+        elif s == "queued":
+            r.set_status(status="stopped", reason="verification stopped", ended=runs.now())
+            stopped.append(n)
+    _state(vdir, status="stopped", ended=runs.now())
+    return stopped
+
+
 def case_runs(vdir: pathlib.Path) -> dict:
     meta = json.loads((vdir / "verify.json").read_text())
     return {c["name"]: runs.Run(vdir / "cases" / c["name"]) for c in meta["cases"]}
@@ -69,6 +97,7 @@ def orchestrate(tree: Tree, vdir: pathlib.Path, progress=None, own_slots: int | 
     meta = json.loads((vdir / "verify.json").read_text())
     by_name = {c["name"]: c for c in meta["cases"]}
     slots = int(own_slots or tree.config["slots"])
+    _state(vdir, status="running", pid=os.getpid(), started=runs.now())
     while True:
         rs = case_runs(vdir)
         st = {n: r.status().get("status") for n, r in rs.items()}
@@ -166,6 +195,7 @@ def launch_detached(tree: Tree, vdir: pathlib.Path) -> int:
 def run_detached(tree: Tree, vdir: pathlib.Path) -> None:
     orchestrate(tree, vdir)
     result = finish(tree, vdir)
+    _state(vdir, status="done", ended=runs.now())
     from .. import notify
     if notify.enabled(tree):
         notify.send(f"ath verify: {result['problem']} {result['profile']}", f"verdict {result['verdict']}")

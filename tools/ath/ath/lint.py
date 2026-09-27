@@ -61,8 +61,17 @@ def lint(tree, path, problem: str | None = None) -> dict:
                          "message": f"<{block}>/{key} is set again (first on line {first}); "
                                     f"the last value wins"})
     pr = _find_problem(tree, inp, problem)
+    checked, checked_file, back = inp, path, None
+    if pr is not None and path.resolve() == pr.template_path.resolve():
+        # a template holds placeholders: check what it renders to with the defaults
+        params, _ = pr.resolve({})
+        checked = pr.render(params, pr.derive(params))
+        checked_file = tree.state / "cache" / f"lint-{pr.name}.athinput"
+        checked_file.parent.mkdir(parents=True, exist_ok=True)
+        checked.write(checked_file)
+        back = {line: where.get(key) for key, line in _locate(checked.lines)[0].items()}
     if pr is not None:
-        for status, name, detail in pr.validate(inp):
+        for status, name, detail in pr.validate(checked):
             sev = SEVERITY.get(status)
             if not sev:
                 continue
@@ -70,7 +79,11 @@ def lint(tree, path, problem: str | None = None) -> dict:
             line = where.get((m.group(1), m.group(2))) if m else None
             findings.append({"line": line, "severity": sev, "code": "generator", "message": f"{name}: {detail}"})
     configure = inp.get("comment", "configure")
-    for f in athenapp_bridge.validate(tree, path, configure):
+    for f in athenapp_bridge.validate(tree, checked_file, configure):
+        if back is not None:
+            if back.get(f.get("line")) is None:
+                continue
+            f["line"] = back[f["line"]]
         sev = {"error": "error", "warning": "warning"}.get(f.get("severity"), "info")
         if any(x["line"] == f.get("line") and x["severity"] == sev == "error" for x in findings):
             continue                               # the same dead key, already reported

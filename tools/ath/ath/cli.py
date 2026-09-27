@@ -480,6 +480,12 @@ def cmd_path(tree, a, out):
 
 def cmd_stop(tree, a, out):
     from . import runs, sweep
+    if (pathlib.Path(a.ref) / "verify.json").is_file():
+        from .verify import engine
+        stopped = engine.stop(pathlib.Path(a.ref).resolve())
+        out.say("stopped: " + (", ".join(stopped) or "nothing was running"))
+        out.put("stopped", stopped)
+        return out.done()
     kind, t = _target(tree, a.ref)
     if kind == "sweep":
         stopped = sweep.stop(t)
@@ -514,6 +520,7 @@ def cmd_rerun(tree, a, out):
     runs.launch(tree, run)
     out.say(f"started {run.id} with {'the same binary' if same else 'a rebuilt binary (sources changed)'}")
     out.put("run", run.id)
+    out.put("dir", str(run.dir))
     return out.done()
 
 
@@ -545,6 +552,7 @@ def cmd_sweep(tree, a, out):
     out.say(f"  {tree.rel(sdir)}")
     out.say(f"  ath status   watch it;   {tree.rel(sdir / 'REPORT.md')}   when it ends")
     out.put("sweep", sdir.name)
+    out.put("dir", str(sdir))
     return out.done()
 
 
@@ -601,6 +609,14 @@ def cmd_doctor(tree, a, out):
     add(bool(tree.config.get("athenapp")) or None, "athenapp", tree.config.get("athenapp") or "not configured (optional)")
     dispatcher = pathlib.Path.home() / ".local" / "bin" / "ath"
     add(dispatcher.exists() or None, "ath on PATH", str(dispatcher) if dispatcher.exists() else "run ./ath setup")
+    ext = tree.root / "tools" / "vscode-ath" / "package.json"
+    if ext.is_file():
+        want = json.loads(ext.read_text())["version"]
+        have = sorted(p.name.rsplit("-", 1)[-1] for p in (pathlib.Path.home() / ".vscode-server" / "extensions")
+                      .glob("etrevol.athena-workbench-*"))
+        add(True if want in have else None, "VS Code extension",
+            f"{want} installed" if want in have else
+            f"{'has ' + have[-1] if have else 'not installed'}: tools/vscode-ath/install")
     add(True, "active runs", f"{runs.active_count(tree)} of {tree.config['slots']} slots")
     out.table(rows, ["", "check", "detail"])
     out.put("checks", rows)
@@ -655,6 +671,11 @@ def cmd_explain(tree, a, out):
 def cmd_lint(tree, a, out):
     from . import lint
     return lint.cli(tree, a, out)
+
+
+def cmd_keys(tree, a, out):
+    from . import keys
+    return keys.cli(tree, a, out)
 
 
 def cmd_supervise(tree, a, out):
@@ -791,6 +812,8 @@ def parser() -> argparse.ArgumentParser:
     p = add("lint", cmd_lint, "check an athinput file against the generator that will read it")
     p.add_argument("file")
     p.add_argument("--problem", "-p")
+    p = add("keys", cmd_keys, "every input key the tree knows, with type, default and where it is read")
+    p.add_argument("--problem", "-p", help="add what this problem's generator reads (name or name:variant)")
 
     p = sub.add_parser("_supervise")
     p.set_defaults(fn=cmd_supervise)
