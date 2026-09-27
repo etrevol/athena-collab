@@ -100,6 +100,22 @@ def bitwise_row(group, name, d, where):
     return row(group, name, "FAIL", d, f"differ by {d:.3g} in {where}")
 
 
+def torus_moments(run, rho_atm, mass_column):
+    """Grid-robust answers of a run: mass change, mass-weighted mean radius and width.
+
+    Integrals over the torus do not depend on where the cell centres fall, so runs on
+    different domains or grids compare without interpolation.
+    """
+    f = last_frame(run)
+    h = history(run)
+    x = f["x1v"]
+    w = np.clip(radial_mean(f) - rho_atm, 0.0, None) * x          # cylindrical ring mass
+    rbar = float((w * x).sum() / w.sum())
+    width = float(np.sqrt((w * (x - rbar) ** 2).sum() / w.sum()))
+    drift = float(h[mass_column][-1] / h[mass_column][0] - 1.0) if h is not None and mass_column in h else float("nan")
+    return {"mass change": drift, "mean radius": rbar, "width": width}
+
+
 def radial_mean(f, name="rho"):
     return np.nanmean(f[name], axis=0)
 
@@ -348,7 +364,8 @@ def analyse(ctx, runs: dict, profile: str) -> list[dict]:
             detail += (f"; order {g['p']:.2f}, GCI_fine {g['gci_fine']:.2e}, "
                        f"asymptotic ratio {g['asymptotic']:.2f}")
         out.append(row("convergence", f"{col} drift", "info", drift[-1], detail))
-        ctx["discretisation_error"] = errs[-1]
+        # the error of each level against the next finer one; the scans run at 128^2
+        ctx["discretisation_error"] = dict(zip(levels[:-1], errs)).get(128, errs[-1])
 
     cfls = [c for c in ("cfl0.4", "cfl0.2", "cfl0.1") if c in runs]
     if cfls:
@@ -367,30 +384,35 @@ def analyse(ctx, runs: dict, profile: str) -> list[dict]:
 
     scans = sorted(n for n in runs if n.startswith("scan_"))
     if scans:
-        base = "grid128"
-        tol = ctx.get("discretisation_error")
-        if done(base):
-            out.append(row("sensitivity", "baseline", "no data", None, "grid128 not completed"))
+        col = decl.get("mass_column", "mass")
+        ra = ctx["params"]["rho_atm"]
+        need = ["grid128", "grid256"]
+        if done(*need):
+            out.append(row("sensitivity", "baseline", "no data", None, "grid128 and grid256 are needed"))
         else:
-            p0 = radial_mean(last_frame(runs[base]))
+            m128 = torus_moments(runs["grid128"], ra, col)
+            m256 = torus_moments(runs["grid256"], ra, col)
+            # the discretisation uncertainty of each answer at the scans' resolution; a mass
+            # change below the problem's own health threshold is no change at all
+            tol = {k: abs(m128[k] - m256[k]) for k in m128}
+            if hasattr(pr.model, "health"):
+                p10 = dict(ctx["params"], orbits=runs["grid128"].spec()["params"].get("orbits", 10.0))
+                floor = (pr.model.health(p10, d).get("mass_drift_warn") or 0.0) \
+                    * min(p10["orbits"] / 100.0, 1.0)
+                tol["mass change"] = max(tol["mass change"], floor)
             for n in scans:
                 if done(n):
                     out.append(row("sensitivity", n[5:], "no data", None,
                                    runs[n].status().get("reason") or status.get(n)))
                     continue
-                f = last_frame(runs[n])
-                p1 = radial_mean(f)
-                if p1.shape != p0.shape:
-                    # a changed domain: compare on the common radii
-                    p1 = np.interp(last_frame(runs[base])["x1v"], f["x1v"], p1)
-                diff = float(np.mean(np.abs(p1 - p0)) / np.mean(np.abs(p0)))
-                if tol is None:
-                    s, crit = "info", "no discretisation error to compare with"
-                else:
-                    s = "ok" if diff <= tol else "warn"
-                    crit = f"discretisation error at 128^2 is {tol:.2e}"
-                out.append(row("sensitivity", n[5:], s, diff,
-                               f"profile changes by {diff:.2e}; {crit}"))
+                pn = runs[n].spec()["params"]
+                m = torus_moments(runs[n], pn.get("rho_atm", ra), col)
+                ratios = {k: abs(m[k] - m128[k]) / tol[k] if tol[k] else float("inf") for k in m}
+                worst = max(ratios, key=ratios.get)
+                s_ = "ok" if ratios[worst] <= 1.0 else "warn"
+                out.append(row("sensitivity", n[5:], s_, ratios[worst],
+                               "; ".join(f"{k} {m[k] - m128[k]:+.2e} (grid {tol[k]:.1e})" for k in m)
+                               + f" - the largest is {ratios[worst]:.1f}x its grid uncertainty"))
 
     if "long" in runs:
         if done("long"):
