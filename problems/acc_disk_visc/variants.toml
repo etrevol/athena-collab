@@ -1,0 +1,20 @@
+[wb]
+file = "acc_disk_visc_wb"
+base_commit = "7f0446ec4439779c25c6fbc835c3b6567335d34b"
+doc = "well-balanced: subtracts the discrete residual of the initial state from every step"
+
+[wb.params]
+wb_mode = { default = "off", doc = "off | measure | file" }
+wb_file = { default = "wb_residual", doc = "stem of the residual file read when wb_mode = file" }
+pert_vr = { default = 0.0, doc = "axisymmetric Gaussian bump on v_r, in units of the local c_s" }
+pert_r0 = { default = 1.0, doc = "centre of the bump" }
+pert_w = { default = 0.1, doc = "width of the bump" }
+
+[seed]
+file = "acc_disk_visc_seed"
+base_commit = "e472d3b5b6a18ae79054023bc5c04b16d6298b5c"
+doc = "a non-axisymmetric v_r seed inside the torus, for measuring the Papaloizou-Pringle growth"
+
+[seed.params]
+pert_amp = { default = 0.0, doc = "seed amplitude of v_r, in units of the local c_s" }
+pert_m = { default = 0, doc = "seeded mode m; 0 seeds m = 1..4 with fixed phases" }
