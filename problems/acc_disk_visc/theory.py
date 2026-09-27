@@ -2,7 +2,7 @@
 
 `predictions(p, d)` is what `ath theory` prints and `ath verify` compares runs against.
 `audit(p, d)` re-derives every prediction independently and says whether it holds and how
-far it can be trusted. Formulary labels point at `topics/torus/` of the formulary.
+far it can be trusted. `ref` is the formulary label of each (`fml check` keeps them valid).
 
 The Papaloizou-Pringle growth rates come from the 2D linear problem, solved here as the
 first-order system in (u_r, u_phi, dh) on a staggered grid: omega B x = A x, with the
@@ -104,20 +104,20 @@ def predictions(p: dict, d: dict, n_cells: int = 200) -> list[dict]:
         dict(name="outer edge", symbol="r_out", value=d["r_out"], unit="r_0",
              formula="r_c / (1 - sqrt(1 - 2C'))", ref="torus:eq:edges", status="exact"),
         dict(name="orbital period at r_c", symbol="P_orb", value=d["P_orb"], unit="code time",
-             formula="2 pi sqrt(r_c^3 / beta)", ref="units:eq:period", status="exact"),
+             formula="2 pi sqrt(r_c^3 / beta)", ref="torus:eq:period", status="exact"),
         dict(name="rotational Mach number at r_c", symbol="M_c", value=d["mach_c"], unit="",
              formula="1 / sqrt((gamma-1)(0.5-C'))", ref="torus:eq:mach", status="exact"),
     ]
     if p["alpha"] > 0:
         out.append(dict(name="viscous time at r_c", symbol="r_c^2/nu", value=d["tau_visc_orbits"],
                         unit="orbits", formula="1 / (2 pi alpha (gamma-1)(0.5-C'))",
-                        ref="viscosity:eq:tvisc", status="scale",
+                        ref="torus:eq:tvisc", status="scale",
                         note="the time scale of accretion, not its e-folding time; see audit"))
     for m in (1, 2, 3, 4):
         f = ppi_fastest(p, d, m, n_cells)
         out.append(dict(name=f"PP growth, m = {m}", symbol=f"s_{m}", value=f["efolds_per_orbit"],
                         unit="e-folds / orbit", formula="2D linear problem, alpha = 0",
-                        ref="torus:eq:ppi", status="solved",
+                        ref="vv:eq:linearised", status="solved",
                         note=f"pattern speed {f['pattern']:.3f} Omega_c" if f["rate"] else "stable"))
     return out
 
