@@ -45,7 +45,7 @@ def run(tree, a, out):
             return
         done = sum(v in ("completed", "failed", "collapsed", "stopped", "killed") for v in st.values())
         print(f"\r  {done}/{len(st)} cases finished", end="", flush=True)
-    engine.orchestrate(tree, vdir, progress)
+    engine.orchestrate(tree, vdir, progress, own_slots=4 if profile == cat.QUICK else None)
     if not out.as_json:
         print()
     result = engine.finish(tree, vdir)
