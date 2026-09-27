@@ -146,6 +146,7 @@ def prepare(tree: Tree, problem_name: str, overrides: dict, tag: str = "", varia
         "raw": {f"{b}/{k}": v for (b, k), v in raw.items()},
         "derived": {k: v for k, v in derived.items() if isinstance(v, (int, float, str))},
         "time_unit": tu,
+        "time_unit_name": pr.spec["problem"].get("time_unit", "code"),
         "tlim": float(inp.get("time", "tlim") or 0.0),
         "estimate": pr.cost(params, derived),
         "checks": checks,

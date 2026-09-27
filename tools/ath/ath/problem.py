@@ -158,7 +158,7 @@ class Problem:
             inp.drop_block(block)
         for pname, par in self.params.items():
             if par.block:
-                _append(inp, par.block, pname, params[pname])
+                _append(inp, par.block, pname, params[pname], par.doc)
         for (block, name), value in (raw or {}).items():
             try:
                 inp.set(block, name, value)
@@ -166,6 +166,7 @@ class Problem:
                 raise ProblemError(
                     f"<{block}>/{name} is not in the rendered input; Athena++ would store "
                     f"it and ignore it") from None
+        inp.tidy()
         return inp
 
     def validate(self, inp: athinput.AthInput) -> list[tuple[str, str, str]]:
@@ -201,7 +202,7 @@ class Problem:
         return args
 
 
-def _append(inp: athinput.AthInput, block: str, key: str, value) -> None:
+def _append(inp: athinput.AthInput, block: str, key: str, value, doc: str = "") -> None:
     """Add a variant's parameter at the end of its block."""
     lines, current, insert = inp.lines, None, None
     for i, line in enumerate(lines):
@@ -217,4 +218,5 @@ def _append(inp: athinput.AthInput, block: str, key: str, value) -> None:
         insert = len(lines)
     while insert > 0 and lines[insert - 1] == "":
         insert -= 1
-    lines.insert(insert, f"{key} = {athinput._format(value)}")
+    line = f"{key} = {athinput._format(value)}"
+    lines.insert(insert, f"{line}  # {doc}" if doc else line)

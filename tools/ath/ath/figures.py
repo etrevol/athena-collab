@@ -83,7 +83,7 @@ def _history(rd: RunData, out):
             ax.set_yscale("log")
         if len(series) > 1:
             ax.legend(loc="best")
-    axes[-1, 0].set_xlabel("orbits")
+    axes[-1, 0].set_xlabel(rd.unit_label)
     axes[0, 0].set_title(_title(rd, "  history"))
     fig.tight_layout()
     path = out / "history.png"
@@ -127,7 +127,7 @@ def _profiles(rd: RunData, out, frame=-1):
             if key not in f:
                 continue
             ax.plot(r, rd.azimuthal_mean(f, key), color=style.SERIES[i],
-                    label=f"{f['time'] / rd.unit:.1f} orbits")
+                    label=f"{f['time'] / rd.unit:.1f} {rd.unit_label}")
     if model:
         mod, p, d = model
         r = rd.frame(0)["x1v"]
@@ -196,7 +196,7 @@ def _polar(rd: RunData, out, frame=-1):
         m, label = _draw_field(rd, ax, f, dev)
         fig.colorbar(m, ax=ax, shrink=0.8, pad=0.08, label=label)
         ax.set_title("density" if not dev else "deviation from the azimuthal mean")
-    fig.suptitle(_title(rd, f"  t = {f['time'] / rd.unit:.2f} orbits"), fontsize=10)
+    fig.suptitle(_title(rd, f"  t = {f['time'] / rd.unit:.2f} {rd.unit_label}"), fontsize=10)
     fig.tight_layout()
     path = out / ("polar.png" if frame == -1 else f"polar_{k:05d}.png")
     fig.savefig(path)
@@ -216,7 +216,7 @@ def _modes(rd: RunData, out):
         ax.plot(md["orbits"], np.where(a > 0, a, np.nan), color=style.SERIES[m], label=f"m = {m + 1}")
     if style.log_ok(md["A"][md["A"] > 0]):
         ax.set_yscale("log")
-    ax.set_xlabel("orbits")
+    ax.set_xlabel(rd.unit_label)
     ax.set_ylabel("|A_m| / A_0")
     ax.legend(loc="best", ncol=4)
     ax.set_title(_title(rd, "  azimuthal mode amplitudes"), loc="left")
@@ -239,7 +239,7 @@ def _summary(rd: RunData, out, frame=-1):
     t = h["time"] / rd.unit
     for i, c in enumerate([c for c in ("disk_mass", "mass") if c in h and h[c][0]]):
         ax.plot(t, h[c] / h[c][0] - 1.0, color=style.SERIES[i], label=c)
-    ax.set_xlabel("orbits")
+    ax.set_xlabel(rd.unit_label)
     ax.set_ylabel("relative mass change")
     ax.legend(loc="best")
     ax.set_title("history", loc="left")
@@ -248,7 +248,7 @@ def _summary(rd: RunData, out, frame=-1):
     for i, k in enumerate(picks):
         f = rd.frame(k)
         ax.plot(f["x1v"], rd.azimuthal_mean(f, "rho"), color=style.SERIES[i],
-                label=f"{f['time'] / rd.unit:.1f} orbits")
+                label=f"{f['time'] / rd.unit:.1f} {rd.unit_label}")
     ax.set_yscale("log")
     ax.set_xlabel("r")
     ax.set_ylabel("<rho>_phi")
@@ -260,7 +260,7 @@ def _summary(rd: RunData, out, frame=-1):
         m, label = _draw_field(rd, axp, f, dev)
         fig.colorbar(m, ax=axp, shrink=0.75, pad=0.1, label=label)
         axp.set_title("density" if not dev else "deviation from azimuthal mean")
-    fig.suptitle(_title(rd, f"  t = {f['time'] / rd.unit:.2f} orbits"), fontsize=10)
+    fig.suptitle(_title(rd, f"  t = {f['time'] / rd.unit:.2f} {rd.unit_label}"), fontsize=10)
     fig.tight_layout()
     path = out / "summary.png"
     fig.savefig(path)
@@ -290,7 +290,7 @@ def movie(tree, run, every: int = 1, fps: int = 12, deviation: bool = True) -> p
                 ax = _polar_axes(fig, 121 + j) if rd.cylindrical else fig.add_subplot(121 + j)
                 m, label = _draw_field(rd, ax, f, dev)
                 fig.colorbar(m, ax=ax, shrink=0.8, pad=0.08, label=label)
-            fig.suptitle(_title(rd, f"  t = {f['time'] / rd.unit:.2f} orbits"), fontsize=10)
+            fig.suptitle(_title(rd, f"  t = {f['time'] / rd.unit:.2f} {rd.unit_label}"), fontsize=10)
             writer.grab_frame()
     plt.close(fig)
     return out
@@ -317,7 +317,7 @@ def compare(runs, out_path: pathlib.Path, column: str | None = None) -> pathlib.
                     label=d.run.id)
         ax.set_ylabel(c if c == "mdot_in" else f"{c} / {c}_0 - 1")
     axes[0, 0].legend(loc="best")
-    axes[-1, 0].set_xlabel("orbits")
+    axes[-1, 0].set_xlabel(datas[0].unit_label)
     fig.tight_layout()
     out_path.parent.mkdir(parents=True, exist_ok=True)
     fig.savefig(out_path)

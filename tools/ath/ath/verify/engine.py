@@ -62,10 +62,13 @@ def case_runs(vdir: pathlib.Path) -> dict:
     return {c["name"]: runs.Run(vdir / "cases" / c["name"]) for c in meta["cases"]}
 
 
-def orchestrate(tree: Tree, vdir: pathlib.Path, progress=None) -> None:
+def orchestrate(tree: Tree, vdir: pathlib.Path, progress=None, own_slots: int | None = None) -> None:
+    """Run the cases. With own_slots the verification does not queue behind the shared
+    pool: the quick profile's cases last seconds and gate a commit, so they may briefly
+    oversubscribe the machine rather than wait hours behind a campaign."""
     meta = json.loads((vdir / "verify.json").read_text())
     by_name = {c["name"]: c for c in meta["cases"]}
-    slots = int(tree.config["slots"])
+    slots = int(own_slots or tree.config["slots"])
     while True:
         rs = case_runs(vdir)
         st = {n: r.status().get("status") for n, r in rs.items()}
@@ -89,7 +92,7 @@ def orchestrate(tree: Tree, vdir: pathlib.Path, progress=None) -> None:
             progress(st)
         if not ready and not live:
             break
-        free = slots - runs.active_count(tree)
+        free = slots - (len(live) if own_slots else runs.active_count(tree))
         ready.sort(key=lambda n: -_estimate(rs[n]))           # the longest must not start last
         for n in ready[:max(free, 0)]:
             src = by_name[n].get("restart_from")

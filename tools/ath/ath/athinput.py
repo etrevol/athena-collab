@@ -83,6 +83,26 @@ class AthInput:
                 return
         raise UnknownKey(f"<{block}>/{key} is not in the input file")
 
+    def tidy(self) -> None:
+        """Align the comments of each run of consecutive entries, as the stock inputs do."""
+        groups, current = [], []
+        for i, line in enumerate(self.lines):
+            m = _ENTRY.match(line)
+            if m and m.group(6) and not line.lstrip().startswith("#"):
+                current.append(i)
+            else:
+                if current:
+                    groups.append(current)
+                current = []
+        if current:
+            groups.append(current)
+        for idx in groups:
+            parts = [_ENTRY.match(self.lines[i]).groups() for i in idx]
+            width = max(len(f"{ind}{name}{eq}{val}") for ind, name, eq, val, _, _ in parts)
+            for i, (ind, name, eq, val, _, comment) in zip(idx, parts):
+                head = f"{ind}{name}{eq}{val}"
+                self.lines[i] = f"{head:<{width}}  {comment}"
+
     def drop_block(self, block: str) -> None:
         """Remove a block and everything up to the next one."""
         out, skipping = [], False

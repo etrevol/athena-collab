@@ -228,7 +228,8 @@ def _wait(tree, run_list, out):
             break
         if not out.as_json and len(run_list) == 1:
             pg = run_list[0].progress()
-            line = (f"\r  {100 * (pg.get('fraction') or 0):5.1f}%  {pg.get('orbits', 0):7.2f} orbits"
+            unit = "orbits" if run_list[0].spec().get("time_unit_name", "orbit") == "orbit" else "t"
+            line = (f"\r  {100 * (pg.get('fraction') or 0):5.1f}%  {pg.get('orbits', 0):7.2f} {unit}"
                     f"  dt {pg.get('dt', 0):.3g}  ETA {fmt_s(pg.get('eta_s'))}   ")
             if line != last:
                 print(line, end="", flush=True)
@@ -289,7 +290,7 @@ def cmd_status(tree, a, out):
             print("\033[2J\033[H", end="")
             print(time.strftime("%H:%M:%S"), f"  active slots {runs.active_count(tree)}/{tree.config['slots']}")
         if rows:
-            out.table(rows, ["run", "status", "done", "orbits", "dt drop", "cycles/orbit", "ETA"])
+            out.table(rows, ["run", "status", "done", "t (orbits)", "dt drop", "cycles/orbit", "ETA"])
         elif not out.as_json:
             print("no active runs" if not a.all else "no runs")
         if sweeps:
@@ -824,8 +825,21 @@ def parser() -> argparse.ArgumentParser:
 
 
 def main(argv=None) -> int:
+    import re
     ap = parser()
-    a = ap.parse_args(argv)
+    a, extra = ap.parse_known_args(argv)
+    # key=value may follow options (`ath run p --variant v alpha=1`); argparse stops at them
+    kv = [t for t in extra if re.match(r"^[A-Za-z_][\w./-]*=", t)]
+    rest = [t for t in extra if t not in kv]
+    if rest:
+        ap.error(f"unrecognized arguments: {' '.join(rest)}")
+    if kv:
+        if hasattr(a, "set"):
+            a.set = [*(a.set or []), *kv]
+        elif hasattr(a, "filters"):
+            a.filters = [*(a.filters or []), *kv]
+        else:
+            ap.error(f"unrecognized arguments: {' '.join(kv)}")
     if not getattr(a, "fn", None):
         ap.print_help()
         return 0
