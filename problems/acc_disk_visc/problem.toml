@@ -5,7 +5,7 @@ configure = ["--coord=cylindrical"]
 coordinates = "cylindrical"
 template = "athinput.template"
 time_unit = "orbit"               # one orbital period at r_center
-figures = ["history", "profiles", "polar", "modes"]
+figures = ["history", "profiles", "map", "deviation", "modes", "spacetime", "summary"]
 
 # kind: physical  - the model being simulated
 #       numerical - must not change the answer; ath verify scans these for a plateau

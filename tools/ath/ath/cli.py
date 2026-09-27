@@ -404,22 +404,8 @@ def cmd_check(tree, a, out):
 
 
 def cmd_vis(tree, a, out):
-    from . import figures
-    kind, t = _target(tree, a.ref)
-    from . import sweep
-    targets = [r for _, r in sweep.run_objects(t)] if kind == "sweep" else [t]
-    made = []
-    for run in targets:
-        which = a.only.split(",") if a.only else None
-        made += figures.draw(tree, run, which, frame=a.frame)
-        if a.movie:
-            m = figures.movie(tree, run, every=a.every, deviation=True)
-            if m:
-                made.append(m)
-    for m in made:
-        out.say(tree.rel(m))
-    out.put("figures", [str(m) for m in made])
-    return out.done()
+    from .vis import cli as vcli
+    return vcli.run(tree, a, out)
 
 
 def cmd_report(tree, a, out):
@@ -436,7 +422,7 @@ def cmd_report(tree, a, out):
 
 
 def cmd_compare(tree, a, out):
-    from . import figures, hst, registry
+    from . import hst, registry
     from .athinput import AthInput
     runs_ = [registry.resolve(tree, r) for r in a.refs]
     base = AthInput.read(runs_[0].dir / "athinput").as_dict()
@@ -471,7 +457,8 @@ def cmd_compare(tree, a, out):
         out.say(f"history {runs_[0].id} vs {r.id}: {verdict} over {n} rows")
         out.put(f"hst_vs_{r.id}", {"rows": n, "max_rel": worst, "column": worst_col})
     target = tree.results / "analysis" / ("compare-" + "-vs-".join(r.id[:24] for r in runs_)) / "history.png"
-    path = figures.compare(runs_, target)
+    from .vis.plots import compare_history
+    path = compare_history(runs_, target)
     if path:
         out.say(f"figure {tree.rel(path)}")
         out.put("figure", str(path))
@@ -746,12 +733,10 @@ def parser() -> argparse.ArgumentParser:
         p = add(name, fn, help_)
         p.add_argument("ref", help="run or sweep: id, fragment, path, 'last' (newest run) "
                                    "or 'last-sweep'")
-    p = add("vis", cmd_vis, "draw the standard figures (or some of them) for a run or sweep")
-    p.add_argument("ref")
-    p.add_argument("--only", help="history,profiles,polar,modes,summary")
-    p.add_argument("--frame", type=int, default=-1, help="snapshot index (default: last)")
-    p.add_argument("--movie", action="store_true", help="polar animation (mp4)")
-    p.add_argument("--every", type=int, default=1, help="use every Nth snapshot in the movie")
+    p = add("vis", cmd_vis, "figures and movies: the standard set, or a map, profile, space-time, "
+                            "history, modes or forces figure, for 1D/2D/3D and any coordinates")
+    from .vis.cli import add_arguments as _vis_args
+    _vis_args(p)
     p = add("compare", cmd_compare, "input differences, history overlay, bitwise check")
     p.add_argument("refs", nargs="+")
     p = add("path", cmd_path, "print where a run or sweep is (for scripts and editors)")

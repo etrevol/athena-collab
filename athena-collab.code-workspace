@@ -180,7 +180,7 @@
 			{
 				"label": "ath: movie",
 				"type": "shell",
-				"command": "./ath vis ${input:ref} --movie --only summary",
+				"command": "./ath vis ${input:ref} map --movie",
 				"problemMatcher": [],
 				"presentation": {
 					"reveal": "always",

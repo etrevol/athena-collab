@@ -77,7 +77,7 @@ configure = [{configure}]
 coordinates = "{coord}"
 template = "athinput.template"
 time_unit = "code"
-figures = ["history", "profiles", "polar"]
+figures = ["history", "profiles", "map", "summary"]
 
 # kind: physical | numerical (must not change the answer) | run | build
 [params]
