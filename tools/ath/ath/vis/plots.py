@@ -106,6 +106,15 @@ def _normalise(v, frame, axes, name, opts, v0=None):
     return v, name
 
 
+def _roundoff(dev, raw, name, norm) -> str:
+    """A deviation at machine precision is noise the colour map would dress up as structure."""
+    if norm == "none" or not np.isfinite(dev).any():
+        return ""
+    scale = 1.0 if name in POSITIVE else (np.nanmax(np.abs(raw)) or 1.0)
+    a = np.nanmax(np.abs(dev)) / scale
+    return f" (round-off only: {a:.0e})" if a < 1e-10 else ""
+
+
 def _limits(v, name, opts, signed):
     fixed = opts.fixed.get(name)
     if fixed:
@@ -264,6 +273,7 @@ def map_figure(view, k: int, opts: Opts):
     for ax, name in zip(axs.flat, fields):
         v, axes = D.plane(frame, name, opts.cut)
         v0 = D.plane(v0frame, name, opts.cut)[0] if v0frame is not None else None
+        raw = v
         v, label = _normalise(v, frame, axes, name, opts, v0)
         v = _mask_ranges(v, frame, axes, opts)
         # diverging around zero only when the values change sign
@@ -291,7 +301,7 @@ def map_figure(view, k: int, opts: Opts):
             _draw_vectors(ax, frame, axes, opts)
         _decorate_plane(ax, frame, axes, labels, opts)
         fig.colorbar(m, ax=ax, shrink=0.85, label=D.LABELS.get(label, label) if label == name else label)
-        ax.set_title(D.LABELS.get(name, name), loc="left")
+        ax.set_title(D.LABELS.get(name, name) + _roundoff(v, raw, name, opts.norm), loc="left")
     for ax in list(axs.flat)[len(fields):]:
         ax.set_visible(False)
     fig.suptitle(_title(view, frame, opts), fontsize=10)
@@ -554,7 +564,8 @@ def summary_figure(view, opts: Opts):
             m = ax.pcolormesh(X, Y, vv, cmap=cm, norm=nm, shading="flat", rasterized=True)
             _decorate_plane(ax, frame, axes, labels, o)
             fig.colorbar(m, ax=ax, shrink=0.8, label=label)
-            ax.set_title("density" if not signed else "deviation from the azimuthal mean", loc="left")
+            ax.set_title("density" if not signed else "deviation from the azimuthal mean" + _roundoff(vv, v, "rho", o.norm),
+                         loc="left")
     fig.suptitle(_title(view, frame, opts), fontsize=10)
     fig.tight_layout(rect=(0, 0, 1, 0.97))
     return fig
