@@ -1,8 +1,6 @@
 //========================================================================================
 // Papaloizou-Pringle torus with alpha-viscosity. Cylindrical (r, phi), 2.5D.
-//
-// Well-balanced variant of acc_disk_visc.cpp: identical with wb_mode = off, and able to
-// hold the initial equilibrium exactly otherwise. See materials/well-balanced/.
+// Well-balanced variant of acc_disk_visc.cpp; identical to it with wb_mode = off.
 //========================================================================================
 
 // C++ headers
@@ -60,9 +58,10 @@ namespace {
   Real visc_rho_cut; // Density below which alpha-viscosity is smoothly switched off
   int wb_mode;       // 0 = off, 1 = measure the residual, 2 = read it from wb_file
   std::string wb_file;
-  Real pert_vr;      // Gaussian bump on the initial v_r, in units of the local c_s
-  Real pert_r0;      // its centre
-  Real pert_w;       // its width
+  Real pert_vr;      // Bump on the initial v_r, in units of the local c_s
+  Real pert_r0;
+  Real pert_w;
+  int pert_m;        // Azimuthal mode of the bump; 0 keeps it axisymmetric
 
   // Derived torus normalisation
   Real f_center;     // f at the density maximum = 0.5 - C'
@@ -93,6 +92,11 @@ void InnerX1OutflowBC(MeshBlock *pmb, Coordinates *pco, AthenaArray<Real> &prim,
 void OuterX1OutflowBC(MeshBlock *pmb, Coordinates *pco, AthenaArray<Real> &prim,
                    FaceField &b, Real time, Real dt,
                    int il, int iu, int jl, int ju, int kl, int ku, int ngh);
+
+// vl2 gives its predictor half the mesh timestep; that tells the two stages apart.
+int WbStage(MeshBlock *pmb, Real dt) {
+  return (dt < 0.75 * pmb->pmy_mesh->dt) ? 0 : 1;
+}
 
 // Shape function f(r) of the torus.
 Real DiskFunction(Real r) {
@@ -192,18 +196,10 @@ void Mesh::InitUserMeshData(ParameterInput *pin) {
   // Viscosity tapers to zero in the ambient, so the boundaries carry no torque
   visc_rho_cut = pin->GetOrAddReal("problem", "visc_rho_cut", 10.0 * rho_atm);
 
-  // The pressure flux is built from reconstructed face states, the centrifugal and
-  // gravity terms from cell-centred values; the two cancel only to truncation order, and
-  // what is left drives the torus at Mach 0.4 for as long as it is run. 'measure' takes
-  // that rate from the scheme itself and subtracts it ever after, and writes it to
-  // wb_file. A run carrying a perturbation must read the rate instead ('file'):
-  // measuring there would freeze the perturbation's own evolution with it.
-  // Perturbation for the well-balancing tests. In v_r, so density and pressure stay
-  // exactly the equilibrium ones.
-  pert_vr = pin->GetOrAddReal("problem", "pert_vr", 0.0);
-  pert_r0 = pin->GetOrAddReal("problem", "pert_r0", r_center);
-  pert_w  = pin->GetOrAddReal("problem", "pert_w", 0.1);
-
+  // The pressure flux comes from reconstructed face states, the centrifugal and gravity
+  // terms from cell centres; they cancel only to truncation order, and the remainder is
+  // a steady force. 'measure' takes that rate from the scheme itself on each stage's
+  // first visit and subtracts it ever after; 'file' reads a rate measured beforehand.
   std::string wb = pin->GetOrAddString("problem", "wb_mode", "off");
   wb_file = pin->GetOrAddString("problem", "wb_file", "wb_residual");
   if (wb == "off") {
@@ -214,11 +210,17 @@ void Mesh::InitUserMeshData(ParameterInput *pin) {
     wb_mode = 2;
   } else {
     std::stringstream msg;
-    msg << "### FATAL ERROR in Mesh::InitUserMeshData" << std::endl
+    msg << "### FATAL ERROR in acc_disk_visc_wb.cpp" << std::endl
         << "Unknown <problem>/wb_mode = '" << wb << "'." << std::endl
         << "Expected one of: off, measure, file." << std::endl;
     ATHENA_ERROR(msg);
   }
+
+  // In v_r, so density and pressure stay exactly the equilibrium ones
+  pert_vr = pin->GetOrAddReal("problem", "pert_vr", 0.0);
+  pert_r0 = pin->GetOrAddReal("problem", "pert_r0", r_center);
+  pert_w  = pin->GetOrAddReal("problem", "pert_w", 0.1);
+  pert_m  = pin->GetOrAddInteger("problem", "pert_m", 0);
 
   if (rho_atm <= rho_floor || p_atm <= press_floor) {
     std::stringstream msg;
@@ -226,6 +228,25 @@ void Mesh::InitUserMeshData(ParameterInput *pin) {
         << "The ambient medium must sit strictly above the numerical floors." << std::endl
         << "  rho_atm = " << rho_atm << "  dfloor = " << rho_floor << std::endl
         << "  p_atm   = " << p_atm   << "  pfloor = " << press_floor << std::endl;
+    ATHENA_ERROR(msg);
+  }
+
+  if (wb_mode > 0 && pin->GetString("time", "integrator") != "vl2") {
+    std::stringstream msg;
+    msg << "### FATAL ERROR in acc_disk_visc_wb.cpp" << std::endl
+        << "wb_mode needs integrator = vl2: its stages are told apart"
+        << std::endl << "by their share of the timestep." << std::endl;
+    ATHENA_ERROR(msg);
+  }
+
+  // Measured on anything but the bare equilibrium, the rate would absorb real evolution
+  // - viscous spreading, the perturbation itself - and hold it frozen for good.
+  if (wb_mode == 1 && (alpha_visc > 0.0 || pert_vr != 0.0)) {
+    std::stringstream msg;
+    msg << "### FATAL ERROR in acc_disk_visc_wb.cpp" << std::endl
+        << "wb_mode = measure needs alpha = 0 and pert_vr = 0." << std::endl
+        << "Measure on the same grid without them, then run with wb_mode = file."
+        << std::endl;
     ATHENA_ERROR(msg);
   }
 
@@ -302,6 +323,12 @@ void Mesh::InitUserMeshData(ParameterInput *pin) {
     std::cout << "  Density floor (dfloor):         " << rho_floor << std::endl;
     std::cout << "  Pressure floor (pfloor):        " << press_floor << std::endl;
     std::cout << "  Viscosity cut-off density:      " << visc_rho_cut << std::endl;
+    if (wb_mode > 0) {
+      std::cout << "  --- Well-balancing ---" << std::endl;
+      std::cout << "  Residual (wb_mode):             "
+                << (wb_mode == 1 ? "measured, written to " : "read from ") << wb_file
+                << ".block*.bin" << std::endl;
+    }
     std::cout << "===========================================================" << std::endl;
     std::cout << std::endl;
   }
@@ -330,12 +357,13 @@ void MeshBlock::ProblemGenerator(ParameterInput *pin) {
 
         Real rho   = DiskDensity(r)  + rho_atm;
         Real press = DiskPressure(r) + p_atm;
-        Real v_phi = std::sqrt(EquilibriumVphi2(r));
         Real v_r   = 0.0;
         if (pert_vr != 0.0) {
           Real x = (r - pert_r0) / pert_w;
-          v_r = pert_vr * std::sqrt(gamma_gas * press / rho) * std::exp(-x * x);
+          v_r = pert_vr * std::sqrt(gamma_gas * press / rho) * std::exp(-x * x)
+                * std::cos(pert_m * pcoord->x2v(j));
         }
+        Real v_phi = std::sqrt(EquilibriumVphi2(r));
 
         phydro->w(IDN,k,j,i) = rho;
         phydro->w(IVX,k,j,i) = v_r;
@@ -383,12 +411,10 @@ void NewtonianGravity(MeshBlock *pmb, const Real time, const Real dt,
                              + x1flux(IDN,k,j,i+1) / (rv * rp) );
 
         if (wb_mode > 0) {
-          // Which stage: VL2 gives the predictor half the mesh timestep.
-          int slot = (dt < 0.75 * pmb->pmy_mesh->dt) ? 0 : 1;
-          AthenaArray<Real> &res = pmb->ruser_meshblock_data[slot];
-          if (wb_mode == 1 && pmb->ruser_meshblock_data[2](slot) == 0.0) {
-            // First visit of this stage: it started from the initial equilibrium, so
-            // whatever the scheme has just done to it is the imbalance.
+          AthenaArray<Real> &res = pmb->ruser_meshblock_data[WbStage(pmb, dt)];
+          if (wb_mode == 1 && pmb->ruser_meshblock_data[2](WbStage(pmb, dt)) == 0.0) {
+            // This stage started from the initial equilibrium, so what the scheme has
+            // done to it so far is the imbalance.
             Real d0  = prim(IDN,k,j,i);
             Real m10 = d0 * prim(IVX,k,j,i);
             Real m20 = d0 * prim(IVY,k,j,i);
@@ -427,18 +453,14 @@ void NewtonianGravity(MeshBlock *pmb, const Real time, const Real dt,
       }
     }
   }
-  if (wb_mode == 1) {
-    int slot = (dt < 0.75 * pmb->pmy_mesh->dt) ? 0 : 1;
-    if (pmb->ruser_meshblock_data[2](slot) == 0.0) {
-      pmb->ruser_meshblock_data[2](slot) = 1.0;
-      if (pmb->ruser_meshblock_data[2](0) > 0.0
-          && pmb->ruser_meshblock_data[2](1) > 0.0) {
-        std::string name = wb_file + ".block" + std::to_string(pmb->gid) + ".bin";
-        std::ofstream f(name.c_str(), std::ios::binary);
-        for (int n = 0; n < 2; ++n) {
-          f.write(reinterpret_cast<char*>(pmb->ruser_meshblock_data[n].data()),
-                  pmb->ruser_meshblock_data[n].GetSizeInBytes());
-        }
+  if (wb_mode == 1 && pmb->ruser_meshblock_data[2](WbStage(pmb, dt)) == 0.0) {
+    pmb->ruser_meshblock_data[2](WbStage(pmb, dt)) = 1.0;
+    if (pmb->ruser_meshblock_data[2](0) > 0.0 && pmb->ruser_meshblock_data[2](1) > 0.0) {
+      std::string name = wb_file + ".block" + std::to_string(pmb->gid) + ".bin";
+      std::ofstream f(name.c_str(), std::ios::binary);
+      for (int n=0; n<2; ++n) {
+        f.write(reinterpret_cast<char*>(pmb->ruser_meshblock_data[n].data()),
+                pmb->ruser_meshblock_data[n].GetSizeInBytes());
       }
     }
   }
@@ -517,27 +539,25 @@ Real AccretionRate(MeshBlock *pmb, int iout) {
 
 void MeshBlock::InitUserMeshBlockData(ParameterInput *pin) {
   if (wb_mode > 0) {
-    // One residual per VL2 stage: they differ, the predictor reconstructing with donor
-    // cell and the corrector with xorder. [2] flags which of the two is known.
+    // One rate per vl2 stage, since the predictor reconstructs with donor cell and the
+    // corrector with xorder; [2] flags which of the two is known.
     AllocateRealUserMeshBlockDataField(3);
     ruser_meshblock_data[0].NewAthenaArray(NHYDRO, ncells3, ncells2, ncells1);
     ruser_meshblock_data[1].NewAthenaArray(NHYDRO, ncells3, ncells2, ncells1);
     ruser_meshblock_data[2].NewAthenaArray(2);
-    ruser_meshblock_data[2](0) = 0.0;
-    ruser_meshblock_data[2](1) = 0.0;
     if (wb_mode == 2) {
       std::string name = wb_file + ".block" + std::to_string(gid) + ".bin";
       std::ifstream f(name.c_str(), std::ios::binary);
-      if (!f) {
-        std::stringstream msg;
-        msg << "### FATAL ERROR in MeshBlock::InitUserMeshBlockData" << std::endl
-            << "wb_mode = file, but " << name << " cannot be read." << std::endl
-            << "Run the same grid once with wb_mode = measure first." << std::endl;
-        ATHENA_ERROR(msg);
-      }
-      for (int n = 0; n < 2; ++n) {
+      for (int n=0; n<2; ++n) {
         f.read(reinterpret_cast<char*>(ruser_meshblock_data[n].data()),
                ruser_meshblock_data[n].GetSizeInBytes());
+      }
+      if (!f || f.peek() != std::ifstream::traits_type::eof()) {
+        std::stringstream msg;
+        msg << "### FATAL ERROR in acc_disk_visc_wb.cpp" << std::endl
+            << name << " is missing or was measured on another grid or block layout."
+            << std::endl;
+        ATHENA_ERROR(msg);
       }
       ruser_meshblock_data[2](0) = 1.0;
       ruser_meshblock_data[2](1) = 1.0;
@@ -548,7 +568,7 @@ void MeshBlock::InitUserMeshBlockData(ParameterInput *pin) {
   SetUserOutputVariableName(1, "f_centr");
   SetUserOutputVariableName(2, "f_press");
   SetUserOutputVariableName(3, "f_sum");
-  SetUserOutputVariableName(4, "wb_dn");     // the measured residual, per variable
+  SetUserOutputVariableName(4, "wb_dn");     // the corrector-stage rate, per variable
   SetUserOutputVariableName(5, "wb_m1");
   SetUserOutputVariableName(6, "wb_en");
 }
@@ -597,15 +617,10 @@ void MeshBlock::UserWorkBeforeOutput(ParameterInput *pin) {
         user_out_var(2,k,j,i) = f_press;
         user_out_var(3,k,j,i) = f_sum;
 
-        if (wb_mode > 0 && ruser_meshblock_data[2](1) > 0.0) {
-          user_out_var(4,k,j,i) = ruser_meshblock_data[1](IDN,k,j,i);
-          user_out_var(5,k,j,i) = ruser_meshblock_data[1](IM1,k,j,i);
-          user_out_var(6,k,j,i) = ruser_meshblock_data[1](IEN,k,j,i);
-        } else {
-          user_out_var(4,k,j,i) = 0.0;
-          user_out_var(5,k,j,i) = 0.0;
-          user_out_var(6,k,j,i) = 0.0;
-        }
+        bool known = (wb_mode > 0 && ruser_meshblock_data[2](1) > 0.0);
+        user_out_var(4,k,j,i) = known ? ruser_meshblock_data[1](IDN,k,j,i) : 0.0;
+        user_out_var(5,k,j,i) = known ? ruser_meshblock_data[1](IM1,k,j,i) : 0.0;
+        user_out_var(6,k,j,i) = known ? ruser_meshblock_data[1](IEN,k,j,i) : 0.0;
       }
     }
   }
