@@ -16,11 +16,13 @@
 #include "../athena_arrays.hpp"
 #include "../coordinates/coordinates.hpp"
 #include "../eos/eos.hpp"
+#include "../field/field.hpp"
 #include "../hydro/hydro.hpp"
 #include "../hydro/srcterms/hydro_srcterms.hpp"
 #include "../hydro/hydro_diffusion/hydro_diffusion.hpp"
 #include "../mesh/mesh.hpp"
 #include "../parameter_input.hpp"
+#include "../reconstruct/reconstruction.hpp"
 
 namespace {
   // Physical Constants (CGS units)
@@ -58,6 +60,8 @@ namespace {
   Real visc_rho_cut; // Density below which alpha-viscosity is smoothly switched off
   int wb_mode;       // 0 = off, 1 = measure the residual, 2 = read it from wb_file
   std::string wb_file;
+  int wb_recon;      // x1 faces: 0 = Rec(w), 1 = Rec(w_eq) + Rec(w - w_eq),
+                     // 2 = w_eq at the face + Rec(w - w_eq)
   Real pert_vr;      // Bump on the initial v_r, in units of the local c_s
   Real pert_r0;
   Real pert_w;
@@ -96,6 +100,89 @@ void OuterX1OutflowBC(MeshBlock *pmb, Coordinates *pco, AthenaArray<Real> &prim,
 // vl2 gives its predictor half the mesh timestep; that tells the two stages apart.
 int WbStage(MeshBlock *pmb, Real dt) {
   return (dt < 0.75 * pmb->pmy_mesh->dt) ? 0 : 1;
+}
+
+// x1 flux with the limiter acting on w - w_eq, minus the flux the core took from w itself
+// (its x1 flux less the viscous part it added). Zero at the equilibrium, so the measured
+// residual still applies. Limiting w lets a perturbation switch the limiter at the torus
+// surface, where w_eq jumps by an order of magnitude between two cells and the ambient
+// side has zero slope; that feeds a growing mode of the balanced state. With the exact
+// face values (wb_recon = 2) the equilibrium also poses no jump to the Riemann solver.
+// A face state the deviation makes unphysical falls back to the core's.
+void DeviationFluxDifference(MeshBlock *pmb, int k, int j, const AthenaArray<Real> &w,
+                             bool donor, AthenaArray<Real> &dflx) {
+  static AthenaArray<Real> dw, fd, wl, wr, wle, wre, dxw;
+  AthenaArray<Real> &weq = pmb->ruser_meshblock_data[3];
+  AthenaArray<Real> &wface = pmb->ruser_meshblock_data[4];
+  AthenaArray<Real> &bcc = pmb->pfield->bcc;
+  Reconstruction *prec = pmb->precon;
+  const int is = pmb->is, ie = pmb->ie;
+  if (!dw.IsAllocated()) {
+    dw.NewAthenaArray(NHYDRO, pmb->ncells3, pmb->ncells2, pmb->ncells1);
+    fd.NewAthenaArray(NHYDRO, pmb->ncells3, pmb->ncells2, pmb->ncells1 + 1);
+    wl.NewAthenaArray(NWAVE, pmb->ncells1);
+    wr.NewAthenaArray(NWAVE, pmb->ncells1);
+    wle.NewAthenaArray(NWAVE, pmb->ncells1);
+    wre.NewAthenaArray(NWAVE, pmb->ncells1);
+    dxw.NewAthenaArray(pmb->ncells1);
+  }
+  for (int n=0; n<NHYDRO; ++n) {
+    for (int i=is-NGHOST; i<=ie+NGHOST; ++i) {
+      dw(n,k,j,i) = w(n,k,j,i) - weq(n,k,j,i);
+    }
+  }
+  pmb->pcoord->CenterWidth1(k, j, is, ie+1, dxw);
+  if (donor) {
+    prec->DonorCellX1(k, j, is-1, ie+1, dw, bcc, wl, wr);
+  } else {
+    prec->PiecewiseLinearX1(k, j, is-1, ie+1, dw, bcc, wl, wr);
+  }
+  if (wb_recon == 2) {
+    for (int n=0; n<NHYDRO; ++n) {
+      for (int i=is; i<=ie+1; ++i) {
+        wle(n,i) = wface(n,i);
+        wre(n,i) = wface(n,i);
+      }
+    }
+  } else if (donor) {
+    prec->DonorCellX1(k, j, is-1, ie+1, weq, bcc, wle, wre);
+  } else {
+    prec->PiecewiseLinearX1(k, j, is-1, ie+1, weq, bcc, wle, wre);
+  }
+  bool unphysical = false;
+  for (int i=is; i<=ie+1; ++i) {
+    for (int n=0; n<NHYDRO; ++n) {
+      wl(n,i) += wle(n,i);
+      wr(n,i) += wre(n,i);
+    }
+    unphysical |= !(wl(IDN,i) > 0.0 && wl(IPR,i) > 0.0
+                    && wr(IDN,i) > 0.0 && wr(IPR,i) > 0.0);
+  }
+  if (unphysical) {
+    if (donor) {
+      prec->DonorCellX1(k, j, is-1, ie+1, w, bcc, wle, wre);
+    } else {
+      prec->PiecewiseLinearX1(k, j, is-1, ie+1, w, bcc, wle, wre);
+    }
+    for (int i=is; i<=ie+1; ++i) {
+      if (!(wl(IDN,i) > 0.0 && wl(IPR,i) > 0.0 && wr(IDN,i) > 0.0 && wr(IPR,i) > 0.0)) {
+        for (int n=0; n<NHYDRO; ++n) {
+          wl(n,i) = wle(n,i);
+          wr(n,i) = wre(n,i);
+        }
+      }
+    }
+  }
+  pmb->phydro->RiemannSolver(k, j, is, ie+1, IVX, wl, wr, fd, dxw);
+  AthenaArray<Real> &fcore = pmb->phydro->flux[X1DIR];
+  HydroDiffusion &hd = pmb->phydro->hdif;
+  bool visc = hd.hydro_diffusion_defined && (hd.nu_iso > 0.0 || hd.nu_aniso > 0.0);
+  for (int n=0; n<NHYDRO; ++n) {
+    for (int i=is; i<=ie+1; ++i) {
+      Real fs = fcore(n,k,j,i) - (visc ? hd.visflx[X1DIR](n,k,j,i) : 0.0);
+      dflx(n,i) = fd(n,k,j,i) - fs;
+    }
+  }
 }
 
 // Shape function f(r) of the torus.
@@ -216,6 +303,21 @@ void Mesh::InitUserMeshData(ParameterInput *pin) {
     ATHENA_ERROR(msg);
   }
 
+  std::string rec = pin->GetOrAddString("problem", "wb_recon", "exact");
+  if (rec == "state") {
+    wb_recon = 0;
+  } else if (rec == "deviation") {
+    wb_recon = 1;
+  } else if (rec == "exact") {
+    wb_recon = 2;
+  } else {
+    std::stringstream msg;
+    msg << "### FATAL ERROR in acc_disk_visc_wb.cpp" << std::endl
+        << "Unknown <problem>/wb_recon = '" << rec << "'." << std::endl
+        << "Expected one of: state, deviation, exact." << std::endl;
+    ATHENA_ERROR(msg);
+  }
+
   // In v_r, so density and pressure stay exactly the equilibrium ones
   pert_vr = pin->GetOrAddReal("problem", "pert_vr", 0.0);
   pert_r0 = pin->GetOrAddReal("problem", "pert_r0", r_center);
@@ -236,6 +338,14 @@ void Mesh::InitUserMeshData(ParameterInput *pin) {
     msg << "### FATAL ERROR in acc_disk_visc_wb.cpp" << std::endl
         << "wb_mode needs integrator = vl2: its stages are told apart"
         << std::endl << "by their share of the timestep." << std::endl;
+    ATHENA_ERROR(msg);
+  }
+
+  if (wb_mode > 0 && wb_recon > 0 && pin->GetOrAddInteger("time", "xorder", 2) > 2) {
+    std::stringstream msg;
+    msg << "### FATAL ERROR in acc_disk_visc_wb.cpp" << std::endl
+        << "wb_recon = deviation or exact rebuilds the x1 faces with donor cell or PLM;"
+        << std::endl << "use xorder <= 2 or wb_recon = state." << std::endl;
     ATHENA_ERROR(msg);
   }
 
@@ -328,6 +438,9 @@ void Mesh::InitUserMeshData(ParameterInput *pin) {
       std::cout << "  Residual (wb_mode):             "
                 << (wb_mode == 1 ? "measured, written to " : "read from ") << wb_file
                 << ".block*.bin" << std::endl;
+      std::cout << "  Limiter acts on (wb_recon):     "
+                << (wb_recon == 0 ? "w" : "w - w_eq") << ", equilibrium faces "
+                << (wb_recon == 2 ? "exact" : "reconstructed") << std::endl;
     }
     std::cout << "===========================================================" << std::endl;
     std::cout << std::endl;
@@ -393,9 +506,30 @@ void NewtonianGravity(MeshBlock *pmb, const Real time, const Real dt,
                  AthenaArray<Real> &cons_scalar) {
   const Real gm1 = gamma_gas - 1.0;
   AthenaArray<Real> &x1flux = pmb->phydro->flux[X1DIR];
+  static AthenaArray<Real> dflx;
+  if (!dflx.IsAllocated()) dflx.NewAthenaArray(NHYDRO, pmb->ncells1 + 1);
+
+  if (wb_mode == 1 && pmb->ruser_meshblock_data[2](2) == 0.0) {
+    // The first call starts from the equilibrium, ghost zones included
+    AthenaArray<Real> &weq = pmb->ruser_meshblock_data[3];
+    for (int n=0; n<NHYDRO; ++n) {
+      for (int k=0; k<pmb->ncells3; ++k) {
+        for (int j=0; j<pmb->ncells2; ++j) {
+          for (int i=0; i<pmb->ncells1; ++i) {
+            weq(n,k,j,i) = prim(n,k,j,i);
+          }
+        }
+      }
+    }
+    pmb->ruser_meshblock_data[2](2) = 1.0;
+  }
+  // The core's predictor is donor cell, where Rec(w_eq) + Rec(w - w_eq) = Rec(w)
+  bool donor = (WbStage(pmb, dt) == 0 || pmb->precon->xorder == 1);
+  bool deviation = (wb_mode > 0 && (wb_recon == 2 || (wb_recon == 1 && !donor)));
 
   for (int k=pmb->ks; k<=pmb->ke; ++k) {
     for (int j=pmb->js; j<=pmb->je; ++j) {
+      if (deviation) DeviationFluxDifference(pmb, k, j, prim, donor, dflx);
       for (int i=pmb->is; i<=pmb->ie; ++i) {
         Real rm = pmb->pcoord->x1f(i);
         Real rp = pmb->pcoord->x1f(i+1);
@@ -406,9 +540,22 @@ void NewtonianGravity(MeshBlock *pmb, const Real time, const Real dt,
         cons(IM1,k,j,i) -= dt * prim(IDN,k,j,i) * beta_param * src1 / rv;
 
         // Total energy: work done by gravity on the numerical mass flux
-        cons(IEN,k,j,i) -= dt * 0.5 * beta_param
-                           * ( x1flux(IDN,k,j,i)   / (rv * rm)
-                             + x1flux(IDN,k,j,i+1) / (rv * rp) );
+        Real fm = x1flux(IDN,k,j,i), fp = x1flux(IDN,k,j,i+1);
+        if (deviation) {
+          // The core already applied its own x1 flux; swap in the difference, with the
+          // phi-momentum part of the cylindrical source that is built from it
+          Real am = pmb->pcoord->GetFace1Area(k,j,i);
+          Real ap = pmb->pcoord->GetFace1Area(k,j,i+1);
+          Real vol = pmb->pcoord->GetCellVolume(k,j,i);
+          for (int n=0; n<NHYDRO; ++n) {
+            cons(n,k,j,i) -= dt * (ap * dflx(n,i+1) - am * dflx(n,i)) / vol;
+          }
+          cons(IM2,k,j,i) -= dt * src1 / (rm + rp)
+                             * (rm * dflx(IM2,i) + rp * dflx(IM2,i+1));
+          fm += dflx(IDN,i);
+          fp += dflx(IDN,i+1);
+        }
+        cons(IEN,k,j,i) -= dt * 0.5 * beta_param * (fm / (rv * rm) + fp / (rv * rp));
 
         if (wb_mode > 0) {
           AthenaArray<Real> &res = pmb->ruser_meshblock_data[WbStage(pmb, dt)];
@@ -458,7 +605,7 @@ void NewtonianGravity(MeshBlock *pmb, const Real time, const Real dt,
     if (pmb->ruser_meshblock_data[2](0) > 0.0 && pmb->ruser_meshblock_data[2](1) > 0.0) {
       std::string name = wb_file + ".block" + std::to_string(pmb->gid) + ".bin";
       std::ofstream f(name.c_str(), std::ios::binary);
-      for (int n=0; n<2; ++n) {
+      for (int n : {0, 1, 3}) {
         f.write(reinterpret_cast<char*>(pmb->ruser_meshblock_data[n].data()),
                 pmb->ruser_meshblock_data[n].GetSizeInBytes());
       }
@@ -540,15 +687,27 @@ Real AccretionRate(MeshBlock *pmb, int iout) {
 void MeshBlock::InitUserMeshBlockData(ParameterInput *pin) {
   if (wb_mode > 0) {
     // One rate per vl2 stage, since the predictor reconstructs with donor cell and the
-    // corrector with xorder; [2] flags which of the two is known.
-    AllocateRealUserMeshBlockDataField(3);
+    // corrector with xorder; [3] is the equilibrium itself, in primitives; [2] flags
+    // which of the three is known.
+    AllocateRealUserMeshBlockDataField(5);
     ruser_meshblock_data[0].NewAthenaArray(NHYDRO, ncells3, ncells2, ncells1);
     ruser_meshblock_data[1].NewAthenaArray(NHYDRO, ncells3, ncells2, ncells1);
-    ruser_meshblock_data[2].NewAthenaArray(2);
+    ruser_meshblock_data[2].NewAthenaArray(3);
+    ruser_meshblock_data[3].NewAthenaArray(NHYDRO, ncells3, ncells2, ncells1);
+    // [4]: the analytic equilibrium on the x1 faces
+    ruser_meshblock_data[4].NewAthenaArray(NHYDRO, ncells1 + 1);
+    for (int i=0; i<=ncells1; ++i) {
+      Real r = pcoord->x1f(i);
+      ruser_meshblock_data[4](IDN,i) = DiskDensity(r) + rho_atm;
+      ruser_meshblock_data[4](IVX,i) = 0.0;
+      ruser_meshblock_data[4](IVY,i) = std::sqrt(EquilibriumVphi2(r));
+      ruser_meshblock_data[4](IVZ,i) = 0.0;
+      ruser_meshblock_data[4](IPR,i) = DiskPressure(r) + p_atm;
+    }
     if (wb_mode == 2) {
       std::string name = wb_file + ".block" + std::to_string(gid) + ".bin";
       std::ifstream f(name.c_str(), std::ios::binary);
-      for (int n=0; n<2; ++n) {
+      for (int n : {0, 1, 3}) {
         f.read(reinterpret_cast<char*>(ruser_meshblock_data[n].data()),
                ruser_meshblock_data[n].GetSizeInBytes());
       }
@@ -561,6 +720,7 @@ void MeshBlock::InitUserMeshBlockData(ParameterInput *pin) {
       }
       ruser_meshblock_data[2](0) = 1.0;
       ruser_meshblock_data[2](1) = 1.0;
+      ruser_meshblock_data[2](2) = 1.0;
     }
   }
   AllocateUserOutputVariables(7);
