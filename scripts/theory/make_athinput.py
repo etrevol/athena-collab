@@ -95,7 +95,7 @@ alpha    = {alpha:<12.6g}# Shakura-Sunyaev viscosity parameter
 rho_atm      = {rho_atm:<8.6g}# ambient medium density
 t_atm_frac   = {t_atm_frac:<8.6g}# ambient p/rho, in units of the disk mid-plane value
 visc_rho_cut = {visc_cut:<8.6g}# density below which viscosity is tapered to zero
-
+{wb_block}
 M_bh     = {M_bh:<12.6g}# black hole mass [M_sun]
 rho_0    = {rho_0:<12.6g}# reference density [g/cm^3]
 T_0      = {T_0:<12.6g}# reference temperature [K]
@@ -133,7 +133,7 @@ THEORY_BLOCK = """
 
 def build(model, orbits=100.0, frames_per_orbit=10.0, nx1=176, nx2=128,
           meshblock=None, cfl=0.4, fmt="tab", dfloor=1e-12, pfloor=1e-10,
-          visc_rho_cut=None, restart_every_orbits=None):
+          visc_rho_cut=None, restart_every_orbits=None, wb_mode=None):
     """restart_every_orbits: emit an <output4> rst block at that cadence, or None.
 
     A .rst holds the entire state, so it is far larger than a .tab frame - the
@@ -145,6 +145,16 @@ def build(model, orbits=100.0, frames_per_orbit=10.0, nx1=176, nx2=128,
     mb1, mb2 = (meshblock if meshblock else (nx1, nx2))
     visc_cut = visc_rho_cut if visc_rho_cut is not None else 10.0 * model.rho_atm
 
+    # Only acc_disk_visc_wb reads these; the production generator would ignore them.
+    wb_block = "" if wb_mode is None else (
+        "\n"
+        f"wb_mode      = {wb_mode:<8}# off | measure | file: cancel the scheme's residual\n"
+        "wb_file      = wb_residual  # residual written by 'measure', read by 'file'\n"
+        "pert_vr      = 0.0     # bump on the initial v_r, in units of c_s (0 = none)\n"
+        "pert_r0      = 1.0     # centre of the bump\n"
+        "pert_w       = 0.1     # width of the bump\n"
+        "pert_m       = 0       # azimuthal mode of the bump (0 = axisymmetric)\n")
+
     if restart_every_orbits:
         restart_block = (
             "\n<output4>\n"
@@ -155,7 +165,7 @@ def build(model, orbits=100.0, frames_per_orbit=10.0, nx1=176, nx2=128,
         restart_block = ""
 
     body = TEMPLATE.format(
-        restart_block=restart_block,
+        restart_block=restart_block, wb_block=wb_block,
         fmt=fmt, dt_out=model.P_orb / frames_per_orbit, fpo=frames_per_orbit,
         cfl=cfl, tlim=orbits * model.P_orb, nx1=nx1, nx2=nx2, mb1=mb1, mb2=mb2, dr=g["dr"],
         x1min=g["x1min"], x1max=g["x1max"], gamma=model.gamma, dfloor=dfloor, pfloor=pfloor,

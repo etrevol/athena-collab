@@ -48,6 +48,8 @@ RUN_SETUP = dict(
 )
 # Where the generated file goes, relative to the repository root.
 RUN_OUTPUT = "inputs/hydro/athinput.acc_disk_visc"
+# The same run for acc_disk_visc_wb.cpp, the well-balanced variant of the generator.
+RUN_OUTPUT_WB = "inputs/hydro/athinput.acc_disk_visc_wb"
 # ============================================================================
 
 # CGS
@@ -305,9 +307,11 @@ def main():
     out = repo_root() / RUN_OUTPUT
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(make_athinput.build(m, **RUN_SETUP))
+    out_wb = repo_root() / RUN_OUTPUT_WB
+    out_wb.write_text(make_athinput.build(m, wb_mode="measure", **RUN_SETUP))
 
     print(report(m))
-    print(f"\nwrote {out}\n")
+    print(f"\nwrote {out}\n  and {out_wb}\n")
 
     _, rows = verify_athinput.check(str(out))
     width = max(len(n) for _, n, _ in rows)
