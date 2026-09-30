@@ -73,6 +73,7 @@ visc_rho_cut = 0.001   # density below which viscosity is tapered to zero
 
 wb_mode      = measure # off | measure | file: cancel the scheme's residual
 wb_file      = wb_residual  # residual written by 'measure', read by 'file'
+wb_recon     = exact   # x1 faces: state | deviation | exact (equilibrium + Rec(w - w_eq))
 pert_vr      = 0.0     # bump on the initial v_r, in units of c_s (0 = none)
 pert_r0      = 1.0     # centre of the bump
 pert_w       = 0.1     # width of the bump

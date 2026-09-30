@@ -150,6 +150,7 @@ def build(model, orbits=100.0, frames_per_orbit=10.0, nx1=176, nx2=128,
         "\n"
         f"wb_mode      = {wb_mode:<8}# off | measure | file: cancel the scheme's residual\n"
         "wb_file      = wb_residual  # residual written by 'measure', read by 'file'\n"
+        "wb_recon     = exact   # x1 faces: state | deviation | exact (equilibrium + Rec(w - w_eq))\n"
         "pert_vr      = 0.0     # bump on the initial v_r, in units of c_s (0 = none)\n"
         "pert_r0      = 1.0     # centre of the bump\n"
         "pert_w       = 0.1     # width of the bump\n"
