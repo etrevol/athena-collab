@@ -48,13 +48,29 @@ def check(tree, run) -> dict:
     except Exception:                                         # noqa: BLE001
         pass
 
-    # floors and finiteness, by scanning snapshots
+    h = rd.hst
+    has = (lambda *c: h is not None and all(k in h for k in c))
+    t_unit = (lambda i: float(h["time"][i]) / rd.unit)
+
+    # floors: every history row when the generator counts them, else a snapshot sample
     fl = rd.floors()
+    if has("n_dfloor", "n_pfloor"):
+        on = np.nonzero((h["n_dfloor"] > 0) | (h["n_pfloor"] > 0))[0]
+        if on.size:
+            i = int(on[0])
+            rows.append(_row("FAIL", "floors", int(np.max(h["n_dfloor"] + h["n_pfloor"])),
+                             f"first at {t_unit(i):.2f} {rd.unit_label}: {int(h['n_dfloor'][i])} cells "
+                             f"on dfloor, {int(h['n_pfloor'][i])} on pfloor; at most "
+                             f"{int(np.max(h['n_dfloor']))} / {int(np.max(h['n_pfloor']))} "
+                             f"({len(h['time'])} history rows)"))
+        else:
+            rows.append(_row("ok", "floors", 0, f"no cell on dfloor or pfloor in any of "
+                             f"{len(h['time'])} history rows"))
     if fl:
-        bad = [f for f in fl if f["n_dfloor"] or f["n_pfloor"]]
-        finite = all(f["finite"] for f in fl)
-        if bad:
-            b = bad[0]
+        if has("n_dfloor", "n_pfloor"):
+            pass
+        elif [f for f in fl if f["n_dfloor"] or f["n_pfloor"]]:
+            b = [f for f in fl if f["n_dfloor"] or f["n_pfloor"]][0]
             rows.append(_row("FAIL", "floors", max(f["n_dfloor"] + f["n_pfloor"] for f in fl),
                              f"first at {b['orbits']:.2f} orbits: {b['n_dfloor']} cells on dfloor, "
                              f"{b['n_pfloor']} on pfloor ({len(fl)} snapshots scanned)"))
@@ -62,13 +78,21 @@ def check(tree, run) -> dict:
             rows.append(_row("ok", "floors", 0,
                              f"no cell on dfloor or pfloor in {len(fl)} snapshots; "
                              f"rho_min = {min(f['rho_min'] for f in fl):.3g}"))
+        finite = all(f["finite"] for f in fl)
         rows.append(_row("ok" if finite else "FAIL", "finite", finite,
                          "all sampled snapshots finite" if finite else "NaN or Inf in a snapshot"))
-    else:
+    elif not has("n_dfloor", "n_pfloor"):
         rows.append(_row("no data", "floors", None, "no snapshots"))
 
+    # how close the run came to the floors: a margin shrinks long before a floor fires
+    if has("rho_min", "p_min") and rd.dfloor and rd.pfloor:
+        md, mp = float(np.min(h["rho_min"])) / rd.dfloor, float(np.min(h["p_min"])) / rd.pfloor
+        m = min(md, mp)
+        rows.append(_row("warn" if m < 10 else "ok", "floor margin", m,
+                         f"min rho / dfloor = {md:.3g}, min p / pfloor = {mp:.3g}"
+                         + ("; under 10x a floor is one fluctuation away" if m < 10 else "")))
+
     # mass
-    h = rd.hst
     col = expect.get("mass_column", "mass")
     if h is not None and col in h and len(h[col]) > 1 and h[col][0]:
         drift = float(h[col][-1] / h[col][0] - 1.0)
@@ -85,7 +109,34 @@ def check(tree, run) -> dict:
         rows.append(_row("info", "total mass change", float(h["mass"][-1] / h["mass"][0] - 1.0),
                          "built-in column: includes the ambient and boundary exchange"))
 
+    # the mass budget: what the domain lost equals what crossed its boundaries, unless a
+    # floor created mass; exact with vl2 and rk1 (see the generator's UserWorkInLoop)
+    scale = expect.get("mass_scale")
+    if has("mass", "m_in", "m_out") and scale and len(h["mass"]) > 1:
+        res = (h["mass"] - h["mass"][0]) * scale + h["m_in"] + h["m_out"]
+        rel = float(np.max(np.abs(res)) / (h["mass"][0] * scale))
+        exact = rd.spec.get("params", {}).get("integrator", "vl2") in ("vl2", "rk1")
+        s = ("FAIL" if rel > 1e-6 else "warn" if rel > 1e-10 else "ok") if exact else "info"
+        rows.append(_row(s, "mass budget", rel,
+                         f"max |dM + m_in + m_out| / M0 = {rel:.2e}"
+                         + ("" if exact else " (multi-stage integrator: the boundary sum is an estimate)")
+                         + ("; mass not accounted for by the boundaries: a floor added it"
+                            if exact and rel > 1e-10 else "")))
+        rows.append(_row("info", "accreted", float(h["m_in"][-1]),
+                         f"{h['m_in'][-1]:.4g} through x1min, {h['m_out'][-1]:.4g} through x1max "
+                         f"[{expect.get('mass_unit', 'mass units')}]"
+                         + ("; negative: mass came in through the boundary"
+                            if min(h["m_in"][-1], h["m_out"][-1]) < 0 else "")))
+
     # timestep
+    if has("dt_hyd", "dt_visc") and len(h["dt_hyd"]) > 1:
+        vis = h["dt_visc"] < 1e300
+        if np.any(vis):
+            frac = float(np.mean(h["dt_visc"][vis] < h["dt_hyd"][vis]))
+            rows.append(_row("info", "viscous-limited", frac,
+                             f"{100 * frac:.0f}% of history rows have dt_visc < dt_hyd "
+                             f"(min dt_visc {float(np.min(h['dt_visc'][vis])):.3g}, "
+                             f"min dt_hyd {float(np.min(h['dt_hyd'])):.3g})"))
     lg = rd.log
     if len(lg) >= 10:
         dt = lg[:-1, 2] if len(lg) > 11 else lg[:, 2]       # the last step is cut to tlim
@@ -95,7 +146,7 @@ def check(tree, run) -> dict:
         rows.append(_row(s, "timestep", drop, f"dt fell {drop:.1f}x below its start "
                          f"(dt0 = {dt0:.3g}, min {float(np.min(dt)):.3g})"))
         dth, dtp = lg[:, 3], lg[:, 4]
-        if np.all(np.isfinite(dtp)) and np.any(dtp < 1e100):
+        if not has("dt_hyd", "dt_visc") and np.all(np.isfinite(dtp)) and np.any(dtp < 1e100):
             frac = float(np.mean(dtp < dth))
             rows.append(_row("info", "viscous-limited", frac,
                              f"{100 * frac:.0f}% of summaries have dt_parabolic < dt_hyperbolic"))

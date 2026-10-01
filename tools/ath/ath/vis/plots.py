@@ -467,6 +467,98 @@ def history_figure(views, opts: Opts):
     return fig
 
 
+def diagnostics_figure(view, opts: Opts):
+    """The generator's own health columns, one question per panel: where the mass went,
+    the accretion rate, the floors and the margin above them, the timestep limits."""
+    h = view.rd.hst
+    need = ("m_in", "mdot_in", "n_dfloor", "rho_min", "dt_hyd")
+    if h is None or not any(c in h for c in need):
+        raise ValueError("this generator writes no diagnostic columns (m_in, mdot_in, n_dfloor, ...)")
+    t = h["time"] / view.unit
+    scale = view.spec.get("derived", {}).get("mass_scale")
+    fig, axs = plt.subplots(3, 2, figsize=(11, 8.4), sharex=True)
+    S = style.SERIES
+
+    ax = axs[0, 0]
+    if "m_in" in h:
+        ax.plot(t, h["m_in"], color=S[0], label="m_in: through x1min")
+        ax.plot(t, h["m_out"], color=S[1], label="m_out: through x1max")
+        if scale and "mass" in h:
+            lost = -(h["mass"] - h["mass"][0]) * scale
+            ax.plot(t, lost, color=S[2], lw=1.0, ls="--", label="domain mass lost = m_in + m_out")
+            res = np.max(np.abs(lost - h["m_in"] - h["m_out"])) / (h["mass"][0] * scale)
+            ax.set_title(f"where the mass went (budget closes to {res:.0e} of M0)", loc="left")
+        else:
+            ax.set_title("mass through the boundaries", loc="left")
+        ax.set_ylabel("M_sun")
+        ax.legend(loc="best", fontsize=8)
+
+    ax = axs[0, 1]
+    if "mdot_in" in h:
+        ax.plot(t, h["mdot_in"], color=S[0], label="mdot_in (into the hole)")
+        if "mdot_out" in h:
+            ax.plot(t, h["mdot_out"], color=S[1], label="mdot_out (outwards)")
+        lim = np.max(np.abs(np.r_[h["mdot_in"], h.get("mdot_out", h["mdot_in"])]))
+        if lim > 0:
+            ax.set_yscale("symlog", linthresh=max(lim * 1e-4, 1e-300))
+        ax.axhline(0, color="#999999", lw=0.6)
+        ax.set_ylabel("M_sun / yr")
+        ax.set_title("accretion and outflow rate; < 0: inflow through the boundary", loc="left")
+        ax.legend(loc="best", fontsize=8)
+
+    ax = axs[1, 0]
+    if "n_dfloor" in h:
+        ax.step(t, h["n_dfloor"], where="post", color=S[0], label="n_dfloor")
+        ax.step(t, h["n_pfloor"], where="post", color=S[1], label="n_pfloor")
+        ax.set_ylabel("cells on a floor")
+        first = np.nonzero((h["n_dfloor"] + h["n_pfloor"]) > 0)[0]
+        ax.set_title("floors: none, as in a healthy run" if not first.size else
+                     f"floors: first at {t[first[0]]:.2f} {view.unit_label}", loc="left")
+        ax.legend(loc="best", fontsize=8)
+
+    ax = axs[1, 1]
+    if "rho_min" in h and view.rd.dfloor and view.rd.pfloor:
+        ax.plot(t, h["rho_min"] / view.rd.dfloor, color=S[0], label="min rho / dfloor")
+        ax.plot(t, h["p_min"] / view.rd.pfloor, color=S[1], label="min p / pfloor")
+        ax.axhline(1, color=S[7], lw=1.0)
+        ax.axhline(10, color=S[7], lw=0.8, ls=":")
+        ax.set_yscale("log")
+        ax.set_ylabel("margin above the floor")
+        ax.set_title("margin: the floor is 1, under 10 is one fluctuation away", loc="left")
+        ax.legend(loc="best", fontsize=8)
+
+    ax = axs[2, 0]
+    if "dt_hyd" in h:
+        ax.plot(t, h["dt_hyd"], color=S[0], label="dt_hyd (Courant)")
+        vis = h["dt_visc"] < 1e300 if "dt_visc" in h else np.zeros_like(t, bool)
+        if np.any(vis):
+            ax.plot(t[vis], h["dt_visc"][vis], color=S[1], label="dt_visc (viscous)")
+        ax.set_yscale("log")
+        ax.set_ylabel("code time")
+        ax.set_title("timestep limits; the smaller one is taken"
+                     + ("" if np.any(vis) else " (inviscid)"), loc="left")
+        ax.legend(loc="best", fontsize=8)
+
+    ax = axs[2, 1]
+    for i, c in enumerate(("disk_mass", "mass")):
+        if c in h and h[c][0]:
+            ax.plot(t, h[c] / h[c][0] - 1.0, color=S[i], label=c)
+    ax.axhline(0, color="#999999", lw=0.6)
+    ax.set_ylabel("m / m0 - 1")
+    ax.set_title("torus body and whole domain", loc="left")
+    if ax.get_lines():
+        ax.legend(loc="best", fontsize=8)
+
+    for ax in axs[2]:
+        ax.set_xlabel(view.unit_label)
+    for ax in axs.flat:
+        if not ax.get_lines():
+            ax.set_visible(False)
+    fig.suptitle(f"{view.run.id}  diagnostics", fontsize=10)
+    fig.tight_layout(rect=(0, 0, 1, 0.97))
+    return fig
+
+
 # -- modes ----------------------------------------------------------------------------------
 
 def modes_figure(view, opts: Opts, mmax: int = 4):

@@ -5,7 +5,7 @@ from __future__ import annotations
 
 from . import data, plots
 
-STANDARD = ("history", "profiles", "map", "deviation", "modes", "forces", "spacetime", "summary")
+STANDARD = ("history", "diagnostics", "profiles", "map", "deviation", "modes", "forces", "spacetime", "summary")
 
 
 def _save(fig, path, dpi=150):
@@ -30,6 +30,8 @@ def standard(tree, run, which=None) -> list:
         try:
             if name == "history":
                 fig = plots.history_figure([view], o)
+            elif name == "diagnostics":
+                fig = plots.diagnostics_figure(view, o)
             elif name == "profiles":
                 fig = plots.profile_figure(view, o)
             elif name == "map":

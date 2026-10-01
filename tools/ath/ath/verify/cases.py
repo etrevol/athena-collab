@@ -197,8 +197,8 @@ def plan(decl: dict, profile: str) -> list[Case]:
     cases.append(Case("mpi4", "invariance", {**short, "mb1": 32, "mb2": 32, "mpi": 4}))
     if decl.get("viscous"):
         cases.append(Case("viscous", "viscous",
-                          {"alpha": decl["viscous"]["alpha"], "nx1": 128, "nx2": 128,
-                           "orbits": 100.0, "frames": 11, "restart_every": 25.0}))
+                          {**{k: v for k, v in decl["viscous"].items() if k != "ratio"},
+                           "nx1": 128, "nx2": 128, "orbits": 100.0, "frames": 11, "restart_every": 25.0}))
     if decl.get("ppi_variant"):
         seed = decl.get("ppi_seed", {})
         for m in decl.get("ppi_modes", [1, 2, 3]):
@@ -425,10 +425,22 @@ def analyse(ctx, runs: dict, profile: str) -> list[dict]:
             out.append(row("conservation", f"{col} over 100 orbits",
                            "ok" if abs(drift) < 1e-4 else "FAIL", drift,
                            f"|dm/m0| = {abs(drift):.2e} (healthy below 1e-4)"))
-    if "long" in runs and not decl.get("budget"):
-        out.append(row("conservation", "mass budget through the boundaries", "no data", None,
-                       "needs the mass flux through both radial boundaries in the history; "
-                       "the generator writes only the inner one (mdot_in)"))
+    # the domain's mass change against the mass that crossed its boundaries, accumulated
+    # every cycle by the generator; a residual is mass a floor created
+    for n in ("long", "viscous"):
+        if n not in runs or done(n):
+            continue
+        h = history(runs[n])
+        scale = runs[n].spec().get("derived", {}).get("mass_scale")
+        if not all(c in h for c in ("mass", "m_in", "m_out")) or not scale:
+            out.append(row("conservation", f"mass budget ({n})", "no data", None,
+                           "needs mass, m_in and m_out in the history and mass_scale in the model"))
+            continue
+        res = (h["mass"] - h["mass"][0]) * scale + h["m_in"] + h["m_out"]
+        rel = float(np.max(np.abs(res)) / (h["mass"][0] * scale))
+        out.append(row("conservation", f"mass budget ({n})", "ok" if rel < 1e-10 else "FAIL", rel,
+                       f"max |dM + m_in + m_out| / M0 = {rel:.2e}; m_in {h['m_in'][-1]:.3g}, "
+                       f"m_out {h['m_out'][-1]:.3g}"))
 
     if "viscous" in runs:
         if done("viscous"):

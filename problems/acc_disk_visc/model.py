@@ -147,6 +147,13 @@ def checks(p: dict, d: dict) -> list[tuple[str, str, str]]:
     add(d["visc_rho_cut"] > p["rho_atm"], "viscosity off in the ambient",
         f"visc_rho_cut {d['visc_rho_cut']:.3g} > rho_atm {p['rho_atm']:.3g}", warn=True)
     add(p["alpha"] >= 0.0, "alpha", f"alpha = {p['alpha']} >= 0")
+    # viscous, the torus edge spreads into the gap inside r_in and empties it first:
+    # measured at alpha = 0.01, the pressure floor in a whole ring by 1.55 orbits with
+    # rho_atm = 1e-4, nothing with 1e-3 (visc_rho_cut 1e-2)
+    if p["alpha"] > 0.0:
+        add(p["rho_atm"] >= 1e-3, "ambient dense enough for a viscous torus",
+            f"rho_atm = {p['rho_atm']:.3g}; below 1e-3 the gap inside r_in empties to the "
+            f"pressure floor within two orbits (use rho_atm=1e-3 visc_rho_cut=1e-2)", warn=True)
     mb1, mb2 = p["mb1"] or p["nx1"], p["mb2"] or p["nx2"]
     add(p["nx1"] % mb1 == 0 and p["nx2"] % mb2 == 0, "MeshBlocks tile the grid",
         f"{p['nx1']}x{p['nx2']} by {mb1}x{mb2}")
@@ -194,11 +201,12 @@ def cost(p: dict, d: dict) -> dict:
 def health(p: dict, d: dict) -> dict:
     """Thresholds for ath check. Inviscid, the torus mass is conserved to 1e-4 per
     100 orbits in a healthy run; viscous, it is accreted and only the floors apply."""
+    budget = dict(mass_scale=d["mass_scale"], mass_unit="M_sun per r_0 of height")
     if p["alpha"] > 0:
-        return dict(mass_column="disk_mass", mass_drift_warn=None, mass_drift_fail=None)
+        return dict(mass_column="disk_mass", mass_drift_warn=None, mass_drift_fail=None, **budget)
     scale = max(p["orbits"] / 100.0, 1.0)
     return dict(mass_column="disk_mass", mass_drift_warn=1e-4 * scale,
-                mass_drift_fail=1e-2 * scale)
+                mass_drift_fail=1e-2 * scale, **budget)
 
 
 def summary(p: dict, d: dict) -> list[str]:

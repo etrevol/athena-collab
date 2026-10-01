@@ -6,7 +6,8 @@ import pathlib
 
 from . import STANDARD, _save, data, plots
 
-KINDS = ("standard", "map", "deviation", "profile", "spacetime", "history", "modes", "forces", "summary")
+KINDS = ("standard", "map", "deviation", "profile", "spacetime", "history", "diagnostics", "modes", "forces",
+         "summary")
 
 
 def _pair(s):
@@ -47,7 +48,7 @@ def one(tree, run, a) -> list:
         mk = {"map": "map", "deviation": "map", "profile": "profile", "forces": "forces"}.get(kind, "map")
         if kind == "deviation":
             o.norm, o.fields = "azimuthal", o.fields or ["rho"]
-        path = movie(view, mk, o, every=a.every, fps=a.fps, workers=a.workers,
+        path = movie(view, mk, o, every=a.every, fps=a.fps, workers=a.workers or int(tree.config.get("jobs") or 4),
                      out=pathlib.Path(a.out) if a.out else None)
         return [path]
     if kind == "standard":
@@ -71,6 +72,8 @@ def one(tree, run, a) -> list:
         fig = plots.profile_figure(view, o)
     elif kind == "spacetime":
         fig = plots.spacetime_figure(view, o)
+    elif kind == "diagnostics":
+        fig = plots.diagnostics_figure(view, o)
     elif kind == "modes":
         fig = plots.modes_figure(view, o)
     elif kind == "forces":
