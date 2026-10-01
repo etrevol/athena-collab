@@ -62,5 +62,5 @@ scan = { rho_atm = [3e-5, 3e-4, 1e-3], t_atm_frac = [0.5, 2.0], dfloor = [1e-13,
 viscous = { alpha = 0.01, rho_atm = 1e-3, visc_rho_cut = 1e-2, pad_out = 2.0, nx1 = 200, ratio = [0.3, 1.5] }
 # the Papaloizou-Pringle growth, measured on the seeded variant against theory.py
 ppi_variant = "seed"
-ppi_seed = { pert_amp = 1e-4 }
+ppi_seed = { pert_amp = 1e-4, rho_atm = 1e-3, visc_rho_cut = 1e-2 }
 ppi_modes = [1, 2, 3]

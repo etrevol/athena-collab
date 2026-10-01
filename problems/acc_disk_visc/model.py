@@ -151,6 +151,13 @@ def checks(p: dict, d: dict) -> list[tuple[str, str, str]]:
     # r_in empties to the pressure floor by 1.55 orbits; with pad_out = 1.25 the torus
     # pushes 0.09 M_sun out through x1max from 1.5 orbits. rho_atm=1e-3 visc_rho_cut=1e-2
     # pad_out=2 nx1=200 has neither (nx1 keeps four cells inside r_in).
+    # seeded, the saturated Papaloizou-Pringle mode sloshes into the same gap: measured with
+    # m = 1, rho_atm = 1e-4, the pressure floor at 5.85 orbits and a collapse at 6.2; with
+    # 1e-3 clean, and the growth rate within 0.5% of the 1e-4 run
+    if p.get("pert_amp", 0.0) > 0.0:
+        add(p["rho_atm"] >= 1e-3, "ambient dense enough for a saturating mode",
+            f"rho_atm = {p['rho_atm']:.3g}; below 1e-3 the saturated mode empties the gap inside "
+            f"r_in and the run collapses near 6 orbits (use rho_atm=1e-3 visc_rho_cut=1e-2)", warn=True)
     if p["alpha"] > 0.0:
         add(p["rho_atm"] >= 1e-3, "ambient dense enough for a viscous torus",
             f"rho_atm = {p['rho_atm']:.3g}; below 1e-3 the gap inside r_in empties to the "
@@ -206,7 +213,8 @@ def health(p: dict, d: dict) -> dict:
     """Thresholds for ath check. Inviscid, the torus mass is conserved to 1e-4 per
     100 orbits in a healthy run; viscous, it is accreted and only the floors apply."""
     budget = dict(mass_scale=d["mass_scale"], mass_unit="M_sun per r_0 of height")
-    if p["alpha"] > 0:
+    # viscous, the torus accretes; seeded, the instability it was seeded for moves its mass
+    if p["alpha"] > 0 or p.get("pert_amp", 0.0) > 0:
         return dict(mass_column="disk_mass", mass_drift_warn=None, mass_drift_fail=None, **budget)
     scale = max(p["orbits"] / 100.0, 1.0)
     return dict(mass_column="disk_mass", mass_drift_warn=1e-4 * scale,
