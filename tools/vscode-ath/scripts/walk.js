@@ -112,7 +112,7 @@ async function main() {
 	});
 	await step('dashboard', async () => {
 		await athena();
-		await row('diag-visc-atm').click();
+		await row('viscous').click();
 		await sleep(5000);
 		await shot('run-dashboard');
 		const f = await dashboardFrame();
@@ -125,13 +125,13 @@ async function main() {
 	});
 	await step('campaign', async () => {
 		await athena();
-		await row('smoke-sweep').click();
+		await row('alpha-scan').click();
 		await sleep(4000);
 		await shot('campaign-dashboard');
 	});
 	await step('verify', async () => {
 		await athena();
-		await row('acc_disk_visc full').click();
+		await row('acc_disk_visc quick').click();
 		await sleep(4000);
 		await shot('verification-dashboard');
 	});
