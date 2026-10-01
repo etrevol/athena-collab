@@ -481,6 +481,11 @@ class View:
         else:
             keys = [k.strip() for k in preset.split(",")]
         dims = [str(b[2]) for b in self.mesh.bounds if b[2] > 1]
+        if isinstance(self.run, Loose):                      # the input may predate command-line changes
+            try:
+                dims = [str(n) for n in reversed(next(iter(self.frame(-1).fields.values())).shape) if n > 1]
+            except Exception:                                 # noqa: BLE001
+                pass
         parts = [f"{k} = {_fmt(p[k])}" for k in keys if k in p]
         if dims and preset in ("short", "physics"):
             parts.append(f"grid {' x '.join(dims)}")
