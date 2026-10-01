@@ -84,10 +84,10 @@ def movie(view, kind: str, opts, every: int = 1, fps: int = 12, workers: int | N
                     + ([opts.norm] if opts.norm != "none" else []))
     out = out or view.run.dir / "figs" / f"{stem}.mp4"
     out.parent.mkdir(exist_ok=True)
-    workers = workers or max(1, (os.cpu_count() or 2) - 2)
+    workers = workers or 4
     with tempfile.TemporaryDirectory() as tmp:
         jobs = [(str(view.run.dir), kind, k, opts, f"{tmp}/f{i:05d}.png") for i, k in enumerate(ks)]
-        with ProcessPoolExecutor(max_workers=workers) as ex:
+        with ProcessPoolExecutor(max_workers=workers, initializer=os.nice, initargs=(10,)) as ex:
             list(ex.map(_render, jobs))
         subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-framerate", str(fps), "-i", f"{tmp}/f%05d.png",
                         "-vf", "pad=ceil(iw/2)*2:ceil(ih/2)*2", "-c:v", "libx264", "-pix_fmt", "yuv420p",

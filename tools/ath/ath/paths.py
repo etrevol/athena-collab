@@ -14,13 +14,13 @@ USER_CONFIG = pathlib.Path(os.environ.get("XDG_CONFIG_HOME",
                                           pathlib.Path.home() / ".config")) / "ath" / "config.toml"
 
 DEFAULTS = {
-    "slots": 6,               # measured optimum: memory bandwidth, not cores, is the limit
+    "slots": 4,               # memory bandwidth limits beyond ~6; more load than 4 has shut the laptop down
+    "jobs": 4,                # parallel helpers: make, figure and movie workers
     "host_disk": "",          # mount of the Windows drive that holds ext4.vhdx
     "min_free_gb": 5.0,       # refuse to launch below this on the host disk
     "notify": "none",         # "windows" for a toast on completion or failure
     "formulary": "",          # path to the formulary checkout
     "athenapp": "",           # command that runs athenapp, e.g. "uv run --quiet --project ~/athenapp athenapp"
-    "make_jobs": 0,           # 0 = cores - 1
     "stall_seconds": 240,     # model time frozen this long while cycles run: hard collapse
     "soft_collapse_factor": 100.0,   # dt below dt0 / factor, sustained: soft collapse
     "soft_collapse_seconds": 300,

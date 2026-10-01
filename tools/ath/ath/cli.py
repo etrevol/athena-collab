@@ -222,9 +222,8 @@ def cmd_run(tree, a, out):
 def _wait(tree, run_list, out):
     last = ""
     while True:
-        states = [r.status().get("status") for r in run_list]
-        if all(s not in ("queued", "running") for s in states) or \
-                all(not r.is_live() and r.status().get("status") != "queued" for r in run_list):
+        # the supervisor writes health.json, figures and README after the run ends
+        if all(not r.is_live() and r.status().get("status") != "queued" for r in run_list):
             break
         if not out.as_json and len(run_list) == 1:
             pg = run_list[0].progress()

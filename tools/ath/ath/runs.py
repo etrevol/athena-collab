@@ -286,6 +286,7 @@ def supervise(tree: Tree, run: Run, restart: str | None = None) -> str:
 
     try:
         from . import postprocess
+        os.nice(10)                    # figures must not compete with the runs still going
         postprocess.finish(tree, run)
     except Exception as exc:                                   # noqa: BLE001
         run.set_status(postprocess_error=f"{type(exc).__name__}: {exc}")
