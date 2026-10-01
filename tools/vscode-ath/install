@@ -8,7 +8,7 @@ command -v npm >/dev/null || { echo "install: npm not found (nvm install 22)"; e
 [ -d node_modules ] || npm ci --no-audit --no-fund
 npm run -s compile
 npm test --silent >/dev/null || { echo "install: tests fail (npm test)"; exit 1; }
-npx vsce package --no-dependencies --skip-license -o athena-workbench.vsix >/dev/null
+npm run -s package >/dev/null
 server=$(ls -dt "$HOME"/.vscode-server/cli/servers/*/server/bin/code-server \
                 "$HOME"/.vscode-server/bin/*/bin/code-server 2>/dev/null | head -1 || true)
 if [ -n "$server" ]; then

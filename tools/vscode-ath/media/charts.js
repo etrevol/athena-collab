@@ -9,7 +9,7 @@
 	const tip = () => document.getElementById('tip');
 
 	function fmt(v) {
-		if (v === undefined || v === null || !isFinite(v)) {
+		if (v === undefined || v === null || !isFinite(v) || Math.abs(v) >= 1e300) {
 			return '-';
 		}
 		const a = Math.abs(v);
@@ -84,7 +84,8 @@
 		svg.textContent = '';
 		const xs = spec.x;
 		const ys = spec.y;
-		const ok = ys.map(v => isFinite(v) && (!spec.log || v > 0));
+		// 1.8e308 is how Athena++ writes "no limit" (dt_visc without viscosity)
+		const ok = ys.map(v => isFinite(v) && Math.abs(v) < 1e300 && (!spec.log || v > 0));
 		const vals = ys.filter((v, i) => ok[i]);
 		if (vals.length < 2) {
 			c.scale = null;

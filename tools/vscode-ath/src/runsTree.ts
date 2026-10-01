@@ -94,7 +94,7 @@ export class RunsTree implements vscode.TreeDataProvider<Node> {
 			if (this.monitor.active().length) {
 				out.push({ t: 'section', key: 'active', label: 'Active' });
 			}
-			out.push({ t: 'section', key: 'runs', label: 'Runs' });
+			out.push({ t: 'section', key: 'runs', label: 'Single runs' });
 			if (s.sweeps.length) {
 				out.push({ t: 'section', key: 'sweeps', label: 'Campaigns' });
 			}

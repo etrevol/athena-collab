@@ -22,7 +22,7 @@ interface Target {
 }
 
 const FIELDS = ['rho', 'press', 'vel1', 'vel2', 'vel3', 'cs', 'mach', 'speed', 'T', 'entropy', 'l', 'omega',
-	'mom1', 'mom2', 'mom3'];
+	'mom1', 'mom2', 'mom3', 'W', 'vmag', 'B', 'pmag', 'beta'];
 
 export class Commands {
 	constructor(private ctx: vscode.ExtensionContext, private ath: Ath, private monitor: Monitor,
@@ -132,7 +132,18 @@ export class Commands {
 	}
 
 	private async pickProblem(prompt: string): Promise<{ problem: string; variant?: string } | undefined> {
-		const items: (vscode.QuickPickItem & { problem: string; variant?: string })[] = [];
+		type Item = vscode.QuickPickItem & { problem: string; variant?: string };
+		// open at once: the variants come from `ath`, which takes a moment the first time
+		const qp = vscode.window.createQuickPick<Item>();
+		qp.placeholder = prompt;
+		qp.busy = true;
+		qp.items = this.problems.names().map(name => ({ label: name, problem: name, iconPath: new vscode.ThemeIcon('symbol-class') }));
+		const chosen = new Promise<Item | undefined>(res => {
+			qp.onDidAccept(() => res(qp.selectedItems[0]));
+			qp.onDidHide(() => res(undefined));
+		});
+		qp.show();
+		const items: Item[] = [];
 		for (const name of this.problems.names()) {
 			const info = await this.problems.get(name).catch(() => undefined);
 			items.push({ label: name, description: info?.title, problem: name, iconPath: new vscode.ThemeIcon('symbol-class') });
@@ -141,10 +152,11 @@ export class Commands {
 					iconPath: new vscode.ThemeIcon('git-branch') });
 			}
 		}
-		if (items.length === 1) {
-			return items[0];
-		}
-		return vscode.window.showQuickPick(items, { placeHolder: prompt });
+		qp.items = items;
+		qp.busy = false;
+		const pick = await chosen;
+		qp.dispose();
+		return pick;
 	}
 
 	// The parameter form: every parameter with its value, a click changes one, typing
@@ -401,17 +413,28 @@ export class Commands {
 		this.monitor.soon();
 	}
 
+	// A run of ath, or any folder of Athena++ output picked in the Explorer.
+	private async drawTarget(arg: any, prompt: string): Promise<{ dir: string; name: string } | undefined> {
+		if (arg instanceof vscode.Uri && fs.statSync(arg.fsPath).isDirectory() && !this.target(arg)) {
+			return { dir: arg.fsPath, name: path.basename(arg.fsPath) };
+		}
+		const t = await this.pickRun(arg, prompt);
+		return t ? { dir: t.dir, name: t.name } : undefined;
+	}
+
 	private async draw(arg?: any): Promise<void> {
-		const t = await this.pickRun(arg, 'draw a figure of');
-		if (!t?.run) {
+		const t = await this.drawTarget(arg, 'draw a figure of');
+		if (!t) {
 			return;
 		}
 		const kinds = [
 			{ label: 'map', description: '2D colour map; a 3D run is cut through a plane' },
+			{ label: 'cube', description: '3D volume in a box; a 2D axisymmetric run is revolved' },
 			{ label: 'deviation', description: 'departure from the azimuthal mean: modes made visible' },
 			{ label: 'profile', description: '1D cut or average along a coordinate' },
 			{ label: 'spacetime', description: 'azimuthal mean against time' },
 			{ label: 'history', description: '.hst columns against time' },
+			{ label: 'diagnostics', description: "the generator's mass budget, floors, margins and timestep limits" },
 			{ label: 'modes', description: 'azimuthal mode amplitudes with fitted growth' },
 			{ label: 'forces', description: 'radial force balance from the uov output' },
 			{ label: 'summary', description: 'one page' },
@@ -421,8 +444,8 @@ export class Commands {
 			return;
 		}
 		const args = ['vis', t.dir, kind.label];
-		if (['map', 'deviation', 'profile', 'spacetime', 'history'].includes(kind.label)) {
-			const f = await this.pickFields(t.run, kind.label);
+		if (['map', 'cube', 'deviation', 'profile', 'spacetime', 'history'].includes(kind.label)) {
+			const f = await this.pickFields(t.dir, kind.label);
 			if (f === undefined) {
 				return;
 			}
@@ -430,7 +453,10 @@ export class Commands {
 				args.push('-f', f.join(','));
 			}
 		}
-		if (['map', 'deviation', 'profile'].includes(kind.label)) {
+		if (kind.label === 'cube' && !(await this.cubeOptions(args, false))) {
+			return;
+		}
+		if (['map', 'cube', 'deviation', 'profile'].includes(kind.label)) {
 			const frames = await vscode.window.showQuickPick([
 				{ label: '-1', description: 'the last snapshot' },
 				{ label: '0,mid,-1', description: 'first, middle, last' },
@@ -449,7 +475,8 @@ export class Commands {
 			}
 		}
 		const extra = await vscode.window.showInputBox({ title: 'more options (optional)',
-			placeHolder: '--cmap viridis --scale log --r 0.4,5 --unwrap --vectors --norm azimuthal --at x1=1.0',
+			placeHolder: kind.label === 'cube' ? '--r 0,30  --opacity 0.5  --level 0.6  --bg light  --unwrap'
+				: '--cmap viridis --scale log --r 0.4,5 --unwrap --vectors --norm azimuthal --at x1=1.0 --cut x2=pi/2',
 			prompt: 'ath vis --help lists them all; Enter to draw' });
 		if (extra === undefined) {
 			return;
@@ -465,12 +492,55 @@ export class Commands {
 		this.monitor.soon();
 	}
 
-	private async pickFields(r: RunInfo, kind: string): Promise<string[] | undefined> {
+	// Mode and camera of a cube; false when the user backs out.
+	private async cubeOptions(args: string[], movie: boolean): Promise<boolean> {
+		const mode = await vscode.window.showQuickPick([
+			{ label: 'auto', description: 'the bulk see-through, what stands out from it glows' },
+			{ label: 'surface', description: 'the level as a lit surface' },
+			{ label: 'threshold', description: 'what lies above the level, softly' },
+			{ label: 'mip', description: 'the brightest value along each ray' },
+		], { title: 'how to draw the volume' });
+		if (!mode) {
+			return false;
+		}
+		args.push('--mode', mode.label);
+		const cam = await vscode.window.showQuickPick([
+			{ label: '35,25', description: 'the default three-quarter view' },
+			{ label: '0,0', description: 'side on' },
+			{ label: '0,89', description: 'from above' },
+			{ label: 'custom…', description: 'azimuth,elevation in degrees' },
+			...(movie ? [{ label: 'turntable', description: 'one snapshot, the camera goes round it' }] : []),
+		], { title: 'camera' });
+		if (!cam) {
+			return false;
+		}
+		if (cam.label === 'turntable') {
+			args.push('--frames', '-1', '--spin', '6');
+		} else if (cam.label === 'custom…') {
+			const v = await vscode.window.showInputBox({ title: 'azimuth,elevation', value: '35,25',
+				validateInput: x => /^-?\d+(\.\d+)?,-?\d+(\.\d+)?$/.test(x) ? undefined : 'two numbers, e.g. 35,25' });
+			if (!v) {
+				return false;
+			}
+			args.push('--view', v);
+		} else if (cam.label !== '35,25') {
+			args.push('--view', cam.label);
+		}
+		return true;
+	}
+
+	private async pickFields(dir: string, kind: string): Promise<string[] | undefined> {
 		let names = FIELDS;
 		if (kind === 'history') {
-			const f = fs.readdirSync(path.join(r.dir, 'data')).find(x => x.endsWith('.hst'));
-			const head = f ? fs.readFileSync(path.join(r.dir, 'data', f), 'utf8').split('\n').slice(0, 3).join(' ') : '';
+			const where = [path.join(dir, 'data'), dir].find(d => fs.existsSync(d) && fs.readdirSync(d).some(x => x.endsWith('.hst')));
+			const f = where ? fs.readdirSync(where).find(x => x.endsWith('.hst')) : undefined;
+			const head = f && where ? fs.readFileSync(path.join(where, f), 'utf8').split('\n').slice(0, 3).join(' ') : '';
 			names = [...head.matchAll(/\[\d+\]=(\S+)/g)].map(m => m[1]).filter(n => n !== 'time');
+		}
+		const many = kind !== 'cube';
+		if (!many) {
+			const one = await vscode.window.showQuickPick(names, { title: 'cube: which field (one)' });
+			return one ? [one] : undefined;
 		}
 		const picked = await vscode.window.showQuickPick(names.map(n => ({ label: n, picked: false })),
 			{ title: `${kind}: which fields (none = the default set)`, canPickMany: true });
@@ -478,14 +548,15 @@ export class Commands {
 	}
 
 	private async movie(arg?: any): Promise<void> {
-		const t = await this.pickRun(arg, 'animate which run');
-		if (!t?.run) {
+		const t = await this.drawTarget(arg, 'animate which run');
+		if (!t) {
 			return;
 		}
 		const kind = await vscode.window.showQuickPick([
 			{ label: 'map', description: 'colour map through time' },
+			{ label: 'cube', description: '3D volume through time, or one snapshot turned round' },
 			{ label: 'deviation', description: 'departure from the azimuthal mean' },
-			{ label: 'profile', description: 'radial profile through time' },
+			{ label: 'profile', description: 'a 1D profile through time' },
 			{ label: 'forces', description: 'force balance through time (uov)' },
 		], { title: `Movie of ${t.name}` });
 		if (!kind) {
@@ -493,7 +564,7 @@ export class Commands {
 		}
 		const args = ['vis', t.dir, kind.label, '--movie'];
 		if (kind.label !== 'forces') {
-			const f = await this.pickFields(t.run, kind.label);
+			const f = await this.pickFields(t.dir, kind.label);
 			if (f === undefined) {
 				return;
 			}
@@ -501,16 +572,21 @@ export class Commands {
 				args.push('-f', f.join(','));
 			}
 		}
-		const every = await vscode.window.showInputBox({ title: 'every Nth snapshot', value: '1',
-			validateInput: s => /^\d+$/.test(s) && +s > 0 ? undefined : 'a positive integer' });
-		if (!every) {
+		if (kind.label === 'cube' && !(await this.cubeOptions(args, true))) {
 			return;
 		}
-		if (every !== '1') {
-			args.push('--every', every);
+		if (!args.includes('--spin')) {
+			const every = await vscode.window.showInputBox({ title: 'every Nth snapshot', value: '1',
+				validateInput: s => /^\d+$/.test(s) && +s > 0 ? undefined : 'a positive integer' });
+			if (!every) {
+				return;
+			}
+			if (every !== '1') {
+				args.push('--every', every);
+			}
 		}
 		const d = await vscode.window.withProgress({ location: vscode.ProgressLocation.Notification,
-			title: `ath: rendering a movie of ${t.name}…`, cancellable: true },
+			title: `ath: rendering a movie of ${t.name} (two workers, low priority)…`, cancellable: true },
 		(_p, token) => this.ath.json(args, token));
 		const file = d.figures?.[0];
 		if (!file) {

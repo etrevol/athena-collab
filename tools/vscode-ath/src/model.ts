@@ -140,7 +140,9 @@ export function readRun(dir: string, parent?: RunInfo['parent']): RunInfo | unde
 	const id: string = spec.id ?? path.basename(dir);
 	const problem: string = spec.problem ?? '?';
 	const cut = id.indexOf(`-${problem}-`);
-	const name = parent ? path.basename(dir) : (cut >= 0 ? id.slice(cut + problem.length + 2) : id);
+	const stamp = /^(\d{4})(\d{2})(\d{2})-(\d{2})(\d{2})/.exec(id);
+	const untagged = stamp ? `${problem} ${stamp[2]}-${stamp[3]} ${stamp[4]}:${stamp[5]}` : id;
+	const name = parent ? path.basename(dir) : (cut >= 0 ? id.slice(cut + problem.length + 2) : untagged);
 	return {
 		kind: 'run', id, dir, name, parent, problem,
 		variant: spec.variant ?? null,

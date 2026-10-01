@@ -2,12 +2,13 @@
 	"name": "athena-workbench",
 	"displayName": "Athena++ Workbench",
 	"description": "Runs, campaigns, verification, figures and input files of an Athena++ tree driven by ath.",
-	"version": "0.1.0",
+	"version": "0.2.0",
 	"publisher": "etrevol",
 	"license": "BSD-3-Clause",
 	"repository": {
 		"type": "git",
-		"url": "https://github.com/PrincetonUniversity/athena"
+		"url": "https://github.com/etrevol/athena-collab",
+		"directory": "tools/vscode-ath"
 	},
 	"icon": "media/icon.png",
 	"engines": {
@@ -465,6 +466,16 @@
 					"command": "ath.lint",
 					"when": "resourceLangId == athinput",
 					"group": "athena@2"
+				},
+				{
+					"command": "ath.draw",
+					"when": "explorerResourceIsFolder",
+					"group": "athena@3"
+				},
+				{
+					"command": "ath.movie",
+					"when": "explorerResourceIsFolder",
+					"group": "athena@4"
 				}
 			],
 			"editor/title": [
@@ -519,20 +530,118 @@
 					"description": "How many runs the Runs view lists before folding the rest into 'Older'."
 				}
 			}
-		}
+		},
+		"walkthroughs": [
+			{
+				"id": "start",
+				"title": "Get started with Athena++ Workbench",
+				"description": "Run, watch, judge and draw Athena++ simulations without leaving the editor.",
+				"when": "ath.ready",
+				"steps": [
+					{
+						"id": "panel",
+						"title": "Open the Athena++ panel",
+						"description": "The torus icon in the activity bar lists what runs now, every run, campaigns and verification, each with its state and verdict. Problems lists the problems and their parameters.\n[Open the panel](command:workbench.view.extension.athena)",
+						"media": {
+							"image": "media/screenshots/runs.png",
+							"altText": "The Runs panel"
+						},
+						"completionEvents": [
+							"onView:ath.runs"
+						]
+					},
+					{
+						"id": "run",
+						"title": "Run a problem",
+						"description": "Pick a problem, change parameters in the form (or type alpha=0.01 orbits=50), check the estimate, start. The dashboard opens and follows the run.\n[Run a problem](command:ath.runProblem)",
+						"media": {
+							"image": "media/screenshots/run-form.png",
+							"altText": "The run form"
+						},
+						"completionEvents": [
+							"onCommand:ath.runProblem"
+						]
+					},
+					{
+						"id": "dashboard",
+						"title": "Follow it live",
+						"description": "Progress with ETA, the timestep and what limits it, history charts, the health checks, parameters, figures and the log, updating while the run goes. A notification gives the verdict when it ends.\n[Open a dashboard](command:ath.openDashboard)",
+						"media": {
+							"image": "media/screenshots/dashboard.png",
+							"altText": "A run's dashboard"
+						},
+						"completionEvents": [
+							"onCommand:ath.openDashboard"
+						]
+					},
+					{
+						"id": "draw",
+						"title": "Draw it, in 2D or as a volume",
+						"description": "Maps, profiles, space-time, diagnostics, modes, 3D volumes and movies, from a run or from any folder of Athena++ output (right-click it in the Explorer). Every coordinate system is drawn in real space.\n[Draw a figure](command:ath.draw)",
+						"media": {
+							"image": "media/screenshots/cube.png",
+							"altText": "A 3D volume"
+						},
+						"completionEvents": [
+							"onCommand:ath.draw"
+						]
+					},
+					{
+						"id": "inputs",
+						"title": "Write input files that know the code",
+						"description": "Hover a key in an athinput file for its type, default and every line of C++ that reads it; completion offers only keys the code reads; ath lint marks the rest. F12 jumps to the C++.\n[Preview an input file](command:ath.previewInput)",
+						"media": {
+							"image": "media/screenshots/hover.png",
+							"altText": "Hover on an input key"
+						},
+						"completionEvents": [
+							"onCommand:ath.previewInput"
+						]
+					},
+					{
+						"id": "check",
+						"title": "Check, verify, compare",
+						"description": "Check a run's health, compare runs, verify the generator (the quick profile also runs before every commit that touches it), read the theory's predictions.\n[Verify (Quick)](command:ath.verifyQuick)",
+						"media": {
+							"image": "media/screenshots/verification.png",
+							"altText": "A verification"
+						},
+						"completionEvents": [
+							"onCommand:ath.verifyQuick",
+							"onCommand:ath.check"
+						]
+					},
+					{
+						"id": "share",
+						"title": "Share it",
+						"description": "The extension is one .vsix file; anyone with the tree can install it.",
+						"media": {
+							"markdown": "media/walkthrough/share.md"
+						},
+						"completionEvents": [
+							"stepSelected"
+						]
+					}
+				]
+			}
+		]
 	},
 	"scripts": {
 		"compile": "tsc -p . && cp node_modules/@vscode/codicons/dist/codicon.css node_modules/@vscode/codicons/dist/codicon.ttf media/",
 		"watch": "tsc -watch -p .",
 		"test": "node --test out/test/*.test.js",
-		"package": "vsce package --no-dependencies --skip-license -o athena-workbench.vsix",
-		"vscode:prepublish": "npm run compile"
+		"package": "node scripts/readme.js && vsce package --no-dependencies --no-rewrite-relative-links --readme-path out/README.packaged.md -o athena-workbench.vsix",
+		"vscode:prepublish": "npm run compile",
+		"walk": "npm run -s compile && node scripts/walk.js"
 	},
 	"devDependencies": {
 		"@types/node": "^20.14.0",
 		"@types/vscode": "^1.90.0",
 		"@vscode/codicons": "^0.0.46-24",
+		"@vscode/test-electron": "^3.1.0",
 		"@vscode/vsce": "^3.2.0",
+		"playwright-core": "^1.63.0",
 		"typescript": "^5.6.0"
-	}
+	},
+	"homepage": "https://github.com/etrevol/athena-collab/tree/artem-develop/tools/vscode-ath"
 }

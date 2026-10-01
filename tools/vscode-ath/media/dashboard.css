@@ -243,7 +243,8 @@ tr.group td {
 	text-transform: uppercase;
 	color: var(--muted);
 }
-.kv td:first-child { color: var(--muted); width: 45%; }
+.kv td:first-child { color: var(--muted); width: 40%; }
+#params table.kv { max-width: 640px; }
 .kv tr.changed td { font-weight: 600; }
 .kv tr.changed td:first-child { color: var(--fg); }
 details { margin-top: 10px; }

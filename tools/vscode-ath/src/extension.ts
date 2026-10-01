@@ -33,6 +33,8 @@ export function activate(ctx: vscode.ExtensionContext): void {
 	ctx.subscriptions.push(sources, sources.onDidChange(stale), sources.onDidCreate(stale), sources.onDidDelete(stale));
 
 	new Commands(ctx, ath, monitor, dashboards, problems, athinput, views).register();
+	// what the forms and hovers need, fetched once in the background
+	setTimeout(() => problems.names().forEach(n => problems.get(n).catch(() => undefined)), 1500);
 }
 
 export function deactivate(): void {

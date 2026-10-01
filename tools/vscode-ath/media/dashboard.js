@@ -77,8 +77,8 @@
 				<div class="card" id="progress"></div>
 				<div class="card"><h2>${icon('pulse')} History <span class="right" id="hst-note"></span></h2>
 					<div class="chips" id="chips"></div><div class="charts" id="charts"></div></div>
-				<div class="card half" id="health"></div>
-				<div class="card half" id="params"></div>
+				<div class="card" id="health"></div>
+				<div class="card" id="params"></div>
 				<div class="card"><h2>${icon('graph')} Figures <span class="count" id="fig-count"></span>
 					<span class="right"><span class="link" data-action="redraw">redraw</span></span></h2><div class="gallery" id="gallery"></div></div>
 				<div class="card" id="log"></div>
@@ -151,7 +151,9 @@
 		if (st.cols) {
 			return st.cols;
 		}
-		return ['dt', ...(state.userColumns || [])];
+		const cols = (hst && hst.columns) || [];
+		const preferred = ['dt', 'disk_mass', 'mdot_in', 'm_in', 'n_pfloor', 'rho_min'].filter(c => cols.includes(c));
+		return preferred.length > 2 ? preferred : ['dt', ...(state.userColumns || []).slice(0, 4)];
 	}
 
 	function historyView() {

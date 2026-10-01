@@ -6,3 +6,8 @@ tsconfig.json
 *.vsix
 install
 .gitignore
+.vscode-test/**
+walk/**
+scripts/**
+out/README.packaged.md
+README.md

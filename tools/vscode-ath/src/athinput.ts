@@ -243,11 +243,11 @@ export class AthinputSupport implements vscode.Disposable,
 		const md = new vscode.MarkdownString(undefined, true);
 		md.isTrusted = true;
 		if (!k) {
-			md.appendMarkdown(`**<${block}>/${key}**\n\nNothing in this tree reads this key: Athena++ stores it and ignores it.`);
+			md.appendMarkdown(`**&lt;${block}&gt;/${key}**\n\nNothing in this tree reads this key: Athena++ stores it and ignores it.`);
 			return md;
 		}
 		const tags = [k.type, k.required ? 'required' : undefined, k.origin].filter(Boolean).join(' · ');
-		md.appendMarkdown(`**<${block}>/${key}**  ${tags ? `\`${tags}\`` : ''}\n\n`);
+		md.appendMarkdown(`**&lt;${block}&gt;/${key}**  ${tags ? `\`${tags}\`` : ''}\n\n`);
 		if (k.doc) {
 			md.appendMarkdown(`${k.doc}\n\n`);
 		}
@@ -280,7 +280,7 @@ export class AthinputSupport implements vscode.Disposable,
 		if (b.line === pos.line) {
 			const known = Object.keys(dict.blocks[b.name] ?? {});
 			const set = new Set(b.entries.map(e => e.key));
-			const md = new vscode.MarkdownString(`**<${b.name}>**: ${b.entries.length} keys set, `
+			const md = new vscode.MarkdownString(`**&lt;${b.name}&gt;**: ${b.entries.length} keys set, `
 				+ `${known.length} known in this tree` + (dict.problem ? ` for ${dict.problem}` : '')
 				+ (known.length ? `\n\nnot set here: ${known.filter(k => !set.has(k)).slice(0, 30).map(k => `\`${k}\``).join(' ')}` : ''));
 			return new vscode.Hover(md, doc.lineAt(pos.line).range);
