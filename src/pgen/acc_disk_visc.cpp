@@ -415,39 +415,47 @@ void DiskViscosity(HydroDiffusion *phdif, MeshBlock *pmb,
   return;
 }
 
-// Inner radial boundary: zero-gradient rho and p, v_r <= 0 only, v_phi ~ r^(-1/2) so the
-// ghost zones stay balanced.
+// Inner radial boundary: outflow only. While the edge cell flows out, rho and p are
+// copied and v_r with them. When it flows in, the ghosts mirror rho, p and v_r: the face
+// states are then symmetric and the mass flux is exactly zero. A ghost with v_r = 0 and
+// copied rho, p would not do: the rarefaction between it and the receding gas draws mass
+// out of the ghost, an unlimited source. v_phi ~ r^(-1/2) keeps a Keplerian ambient
+// balanced.
 void InnerX1OutflowBC(MeshBlock *pmb, Coordinates *pco, AthenaArray<Real> &prim,
                    FaceField &b, Real time, Real dt,
                    int il, int iu, int jl, int ju, int kl, int ku, int ngh) {
   for (int k=kl; k<=ku; ++k) {
     for (int j=jl; j<=ju; ++j) {
+      const bool outflow = prim(IVX,k,j,il) < 0.0;
       for (int i=1; i<=ngh; ++i) {
+        const int src = outflow ? il : il+i-1;
         Real scale = std::sqrt(pco->x1v(il) / pco->x1v(il-i));
-        prim(IDN,k,j,il-i) = prim(IDN,k,j,il);
-        prim(IVX,k,j,il-i) = std::min(prim(IVX,k,j,il), 0.0); // diode: only v_r <= 0
+        prim(IDN,k,j,il-i) = prim(IDN,k,j,src);
+        prim(IVX,k,j,il-i) = outflow ? prim(IVX,k,j,il) : -prim(IVX,k,j,src);
         prim(IVY,k,j,il-i) = prim(IVY,k,j,il) * scale;
         prim(IVZ,k,j,il-i) = prim(IVZ,k,j,il);
-        prim(IPR,k,j,il-i) = prim(IPR,k,j,il);
+        prim(IPR,k,j,il-i) = prim(IPR,k,j,src);
       }
     }
   }
   return;
 }
 
-// Outer radial boundary: as the inner, with v_r >= 0.
+// Outer radial boundary: as the inner, with outflow meaning v_r > 0.
 void OuterX1OutflowBC(MeshBlock *pmb, Coordinates *pco, AthenaArray<Real> &prim,
                    FaceField &b, Real time, Real dt,
                    int il, int iu, int jl, int ju, int kl, int ku, int ngh) {
   for (int k=kl; k<=ku; ++k) {
     for (int j=jl; j<=ju; ++j) {
+      const bool outflow = prim(IVX,k,j,iu) > 0.0;
       for (int i=1; i<=ngh; ++i) {
+        const int src = outflow ? iu : iu-i+1;
         Real scale = std::sqrt(pco->x1v(iu) / pco->x1v(iu+i));
-        prim(IDN,k,j,iu+i) = prim(IDN,k,j,iu);
-        prim(IVX,k,j,iu+i) = std::max(prim(IVX,k,j,iu), 0.0); // diode: only v_r >= 0
+        prim(IDN,k,j,iu+i) = prim(IDN,k,j,src);
+        prim(IVX,k,j,iu+i) = outflow ? prim(IVX,k,j,iu) : -prim(IVX,k,j,src);
         prim(IVY,k,j,iu+i) = prim(IVY,k,j,iu) * scale;
         prim(IVZ,k,j,iu+i) = prim(IVZ,k,j,iu);
-        prim(IPR,k,j,iu+i) = prim(IPR,k,j,iu);
+        prim(IPR,k,j,iu+i) = prim(IPR,k,j,src);
       }
     }
   }
