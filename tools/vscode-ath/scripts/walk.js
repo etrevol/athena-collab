@@ -37,6 +37,9 @@ async function main() {
 			'--install-extension', path.join(EXT, 'athena-workbench.vsix')],
 			{ stdio: 'inherit', timeout: 120000, env: { ...process.env, DONT_PROMPT_WSL_INSTALL: '1' } });
 	}
+	// modal dialogs inside the window, where the script can click them (Linux shows native ones)
+	fs.mkdirSync(`${tmp}/data/User`, { recursive: true });
+	fs.writeFileSync(`${tmp}/data/User/settings.json`, JSON.stringify({ 'window.dialogStyle': 'custom' }));
 	const app = await _electron.launch({
 		executablePath: exe,
 		args: [ROOT, ...(ONLY.length === 0 || ONLY.includes('lint') ? [lintFile] : []), ...(INSTALLED ? [] : [`--extensionDevelopmentPath=${EXT}`]), `--user-data-dir=${tmp}/data`,
