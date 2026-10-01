@@ -12,7 +12,7 @@ pert_w = { default = 0.1, doc = "width of the bump" }
 
 [seed]
 file = "acc_disk_visc_seed"
-base_commit = "e472d3b5b6a18ae79054023bc5c04b16d6298b5c"
+base_commit = "c43f48cf68ec8cfe90cd3500803778de036d2621"
 doc = "a non-axisymmetric v_r seed inside the torus, for measuring the Papaloizou-Pringle growth"
 
 [seed.params]
