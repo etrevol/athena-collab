@@ -173,9 +173,10 @@ def plan(decl: dict, profile: str) -> list[Case]:
              after=["restart_full"], restart_from=("restart_full", 0)),
     ]
 
+    # 128 radial cells: at 64 the gap inside r_in has two and empties to the pressure floor
     if decl.get("symmetry") == "axisymmetric":
         cases.append(Case("symmetry", "symmetry",
-                          {**inv, "nx1": 64, "nx2": 64, "orbits": 2.0, "frames": 9, **exact}))
+                          {**inv, "nx1": 128, "nx2": 64, "orbits": 2.0, "frames": 9, **exact}))
 
     if profile != FULL:
         return cases
