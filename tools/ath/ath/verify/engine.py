@@ -37,7 +37,7 @@ def create(tree: Tree, problem: str, profile: str, only: list[str] | None = None
            log=print) -> pathlib.Path:
     pr = Problem(tree, problem)
     decl = pr.spec.get("verify", {})
-    plan = [c for c in cat.plan(decl, profile) if not only or c.group in only]
+    plan = [c for c in cat.plan(decl, profile, lambda v: set(Problem(tree, problem, v).params)) if not only or c.group in only]
     stamp = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
     vdir = tree.verify_dir / f"{stamp}-{problem}-{profile}"
     (vdir / "cases").mkdir(parents=True)
@@ -157,7 +157,8 @@ def finish(tree: Tree, vdir: pathlib.Path) -> dict:
            "derived": pr.derive(params)}
     rows = cat.analyse(ctx, case_runs(vdir), meta["profile"])
     order = {"FAIL": 0, "warn": 1, "no data": 2, "ok": 3, "info": 4}
-    graded = [r["status"] for r in rows if r["status"] in ("FAIL", "warn", "ok")]
+    # a check that could not be made is not a pass
+    graded = [r["status"] for r in rows if r["status"] in ("FAIL", "warn", "no data", "ok")]
     verdict = min(graded, key=order.get) if graded else "no data"
     result = {"id": vdir.name, "problem": meta["problem"], "profile": meta["profile"],
               "verdict": verdict, "rows": rows, "finished": runs.now()}

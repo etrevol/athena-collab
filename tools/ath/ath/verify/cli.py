@@ -18,7 +18,8 @@ def run(tree, a, out):
         return _print(tree, out, vdir, result)
     if a.dry_run:
         pr = Problem(tree, a.problem)
-        plan = [c for c in cat.plan(pr.spec.get("verify", {}), profile) if not only or c.group in only]
+        plan = [c for c in cat.plan(pr.spec.get("verify", {}), profile,
+                                 lambda v: set(Problem(tree, a.problem, v).params)) if not only or c.group in only]
         rows, total = [], 0.0
         for c in plan:
             q, _ = Problem(tree, a.problem, c.variant).resolve(

@@ -148,7 +148,36 @@ def gci(f1, f2, f3, ratio=2.0, fs=1.25):
 
 # -- the catalogue ---------------------------------------------------------------------------------
 
-def plan(decl: dict, profile: str) -> list[Case]:
+# output-only keys: a problem without them loses nothing by their absence
+_OUTPUT_ONLY = {"digits", "uov_frames"}
+
+
+def fit(cases: list[Case], params_of) -> list[Case]:
+    """The cases a problem can run: output-only keys it lacks are dropped, and a case that
+    needs any other parameter it does not declare is left out rather than run as another.
+    params_of(variant) gives the parameters of the problem or of one of its variants."""
+    if params_of is None:
+        return cases
+    out = []
+    for c in cases:
+        params = params_of(c.variant)
+        missing = {k for k in c.overrides if "/" not in k and k not in params}
+        missing -= _OUTPUT_ONLY
+        if c.overrides.get("restart_every") == 0.0:
+            missing.discard("restart_every")
+        if missing:
+            continue
+        c.overrides = {k: v for k, v in c.overrides.items() if "/" in k or k in params}
+        out.append(c)
+    names = {c.name for c in out}
+    return [c for c in out if all(a in names for a in c.after)]
+
+
+def plan(decl: dict, profile: str, params_of=None) -> list[Case]:
+    return fit(_plan(decl, profile), params_of)
+
+
+def _plan(decl: dict, profile: str) -> list[Case]:
     inv = dict(decl.get("inviscid", {}))
     exact = {"digits": 17, "restart_every": 0.0, "uov_frames": 0}
     cases: list[Case] = []

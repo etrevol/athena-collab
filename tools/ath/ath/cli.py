@@ -576,6 +576,13 @@ def cmd_rm(tree, a, out):
     from . import disk, registry, sweep
     targets = []
     for ref in a.refs:
+        vdir = _verify_dir(tree, ref)
+        if vdir is not None:
+            from .runs import Run
+            if any(Run(c).is_live() for c in (vdir / "cases").iterdir() if (c / "run.json").is_file()):
+                raise ValueError(f"{vdir.name} is running; ath stop {vdir.name} first")
+            targets.append((vdir.name, vdir))
+            continue
         kind, t = _target(tree, ref)
         if kind == "sweep":
             live = [r for _, r in sweep.run_objects(t) if r.is_live()]
@@ -601,6 +608,16 @@ def cmd_rm(tree, a, out):
     out.say(f"deleted {len(targets)}, {disk.human(size)} freed")
     out.put("deleted", [n for n, _ in targets])
     return out.done()
+
+
+def _verify_dir(tree, ref):
+    """A verification session by path or by its whole name, else None; a fragment could
+    name a run as well, and rm must not guess."""
+    p = pathlib.Path(ref).expanduser()
+    if (p / "verify.json").is_file():
+        return p.resolve()
+    d = tree.verify_dir / ref
+    return d if (d / "verify.json").is_file() else None
 
 
 def cmd_note(tree, a, out):
