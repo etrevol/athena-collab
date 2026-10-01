@@ -197,8 +197,8 @@ def plan(decl: dict, profile: str) -> list[Case]:
     cases.append(Case("mpi4", "invariance", {**short, "mb1": 32, "mb2": 32, "mpi": 4}))
     if decl.get("viscous"):
         cases.append(Case("viscous", "viscous",
-                          {**{k: v for k, v in decl["viscous"].items() if k != "ratio"},
-                           "nx1": 128, "nx2": 128, "orbits": 100.0, "frames": 11, "restart_every": 25.0}))
+                          {"nx1": 128, "nx2": 128, **{k: v for k, v in decl["viscous"].items() if k != "ratio"},
+                           "orbits": 100.0, "frames": 11, "restart_every": 25.0}))
     if decl.get("ppi_variant"):
         seed = decl.get("ppi_seed", {})
         for m in decl.get("ppi_modes", [1, 2, 3]):

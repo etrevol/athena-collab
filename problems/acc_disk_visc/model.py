@@ -147,13 +147,17 @@ def checks(p: dict, d: dict) -> list[tuple[str, str, str]]:
     add(d["visc_rho_cut"] > p["rho_atm"], "viscosity off in the ambient",
         f"visc_rho_cut {d['visc_rho_cut']:.3g} > rho_atm {p['rho_atm']:.3g}", warn=True)
     add(p["alpha"] >= 0.0, "alpha", f"alpha = {p['alpha']} >= 0")
-    # viscous, the torus edge spreads into the gap inside r_in and empties it first:
-    # measured at alpha = 0.01, the pressure floor in a whole ring by 1.55 orbits with
-    # rho_atm = 1e-4, nothing with 1e-3 (visc_rho_cut 1e-2)
+    # viscous, measured at alpha = 0.01 over 3 orbits: with rho_atm = 1e-4 the gap inside
+    # r_in empties to the pressure floor by 1.55 orbits; with pad_out = 1.25 the torus
+    # pushes 0.09 M_sun out through x1max from 1.5 orbits. rho_atm=1e-3 visc_rho_cut=1e-2
+    # pad_out=2 nx1=200 has neither (nx1 keeps four cells inside r_in).
     if p["alpha"] > 0.0:
         add(p["rho_atm"] >= 1e-3, "ambient dense enough for a viscous torus",
             f"rho_atm = {p['rho_atm']:.3g}; below 1e-3 the gap inside r_in empties to the "
             f"pressure floor within two orbits (use rho_atm=1e-3 visc_rho_cut=1e-2)", warn=True)
+        add(p["pad_out"] >= 2.0, "outer boundary clear of a viscous torus",
+            f"pad_out = {p['pad_out']}; at 1.25 the spreading torus pushes gas out through "
+            f"x1max within two orbits (use pad_out=2 nx1=200)", warn=True)
     mb1, mb2 = p["mb1"] or p["nx1"], p["mb2"] or p["nx2"]
     add(p["nx1"] % mb1 == 0 and p["nx2"] % mb2 == 0, "MeshBlocks tile the grid",
         f"{p['nx1']}x{p['nx2']} by {mb1}x{mb2}")
