@@ -14,8 +14,8 @@ USER_CONFIG = pathlib.Path(os.environ.get("XDG_CONFIG_HOME",
                                           pathlib.Path.home() / ".config")) / "ath" / "config.toml"
 
 DEFAULTS = {
-    "slots": 4,               # memory bandwidth limits beyond ~6; more load than 4 has shut the laptop down
-    "jobs": 4,                # parallel helpers: make, figure and movie workers
+    "slots": 3,               # simulations at once; sustained load beyond this has shut the laptop down
+    "jobs": 2,                # parallel helpers: make, figure and movie workers
     "host_disk": "",          # mount of the Windows drive that holds ext4.vhdx
     "min_free_gb": 5.0,       # refuse to launch below this on the host disk
     "notify": "none",         # "windows" for a toast on completion or failure

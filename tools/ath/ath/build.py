@@ -96,7 +96,7 @@ def build(tree: Tree, pgen: str, configure: list[str], log=print, jobs: int | No
             elif state.get("headers") != headers:
                 run(["make", "clean"])
             state_file.write_text(json.dumps({"configure": configure, "headers": headers}))
-            n = jobs or int(tree.config.get("jobs") or 4)
+            n = jobs or int(tree.config.get("jobs") or 2)
             make = ["make", f"-j{n}"]
             if shutil.which("ccache"):
                 cxx = _makefile_var(bdir / "Makefile", "CXX") or "g++"
