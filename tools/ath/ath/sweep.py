@@ -129,6 +129,10 @@ def create(tree: Tree, plan_path: pathlib.Path, log=print) -> pathlib.Path:
     (sdir / "runs").mkdir(parents=True)
     (sdir / "plan.toml").write_text(plan_path.read_text())
     items, varying = expand(plan)
+    from .problem import Problem
+    from .vis import record
+    opt = plan.get("options", {})
+    figs = record(Problem(tree, plan["problem"]), opt.get("figures"), opt.get("style"))
     meta = {"id": sdir.name, "problem": plan["problem"], "tag": tag, "note": plan.get("note", ""),
             "varying": varying, "created": runs.now(), "study": plan.get("study"),
             "slots": plan.get("options", {}).get("slots"),
@@ -137,7 +141,7 @@ def create(tree: Tree, plan_path: pathlib.Path, log=print) -> pathlib.Path:
     for it in items:
         runs.prepare(tree, plan["problem"], it["overrides"], variant=it["variant"],
                      parent=sdir / "runs", name=it["name"],
-                     extra={"sweep": sdir.name, "name": it["name"]}, log=log)
+                     extra={"sweep": sdir.name, "name": it["name"], "figures": figs}, log=log)
     if plan.get("study"):
         from . import study
         study.attach(tree, plan["study"], sdir)

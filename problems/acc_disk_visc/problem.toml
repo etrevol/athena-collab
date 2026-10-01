@@ -7,29 +7,44 @@ template = "athinput.template"
 time_unit = "orbit"               # one orbital period at r_center
 figures = ["history", "diagnostics", "profiles", "map", "deviation", "modes", "spacetime", "summary"]
 
+# how figures write quantities: symbol / unit, in mathtext (ath vis)
+[units]
+length = "r_0"
+time = "P_\\mathrm{orb}"
+time_code = "t_0"
+density = "\\rho_0"
+pressure = "\\rho_0 c_{s0}^2"
+velocity = "c_{s0}"
+specific_energy = "c_{s0}^2"
+momentum = "\\rho_0 c_{s0}"
+angular_momentum = "r_0 c_{s0}"
+frequency = "c_{s0}/r_0"
+mass = "M_\\odot"
+mass_rate = "M_\\odot\\,\\mathrm{yr}^{-1}"
+
 # kind: physical  - the model being simulated
 #       numerical - must not change the answer; ath verify scans these for a plateau
 #       run       - length, grid, output
 #       build     - configure-time; a different value is a different binary
 [params]
-M_bh       = { default = 4.5e7,   unit = "M_sun",  kind = "physical",  doc = "black hole mass" }
-T_0        = { default = 5.0e4,   unit = "K",      kind = "physical",  doc = "reference temperature; sets the unit system, not the gas temperature" }
-mu         = { default = 0.6,     unit = "",       kind = "physical",  doc = "mean molecular weight; fixed by T_0 (0.6 ionised, 2.3 molecular)" }
-chi        = { default = 500.0,   unit = "",       kind = "physical",  doc = "r_0 / r_g" }
-rho_0      = { default = 1.0e-13, unit = "g/cm^3", kind = "physical",  doc = "density unit" }
-gamma      = { default = 1.3,     unit = "",       kind = "physical",  doc = "adiabatic index" }
-r_center   = { default = 1.0,     unit = "r_0",    kind = "physical",  doc = "radius of the density maximum" }
-C_prime    = { default = 0.2,     unit = "",       kind = "physical",  doc = "torus size parameter, 0 < C' < 0.5" }
-alpha      = { default = 0.0,     unit = "",       kind = "physical",  doc = "Shakura-Sunyaev alpha; 0 is inviscid" }
+M_bh       = { default = 4.5e7,   unit = "M_sun",  kind = "physical",  doc = "black hole mass", symbol = "M_\\bullet" }
+T_0        = { default = 5.0e4,   unit = "K",      kind = "physical",  doc = "reference temperature; sets the unit system, not the gas temperature", symbol = "T_0" }
+mu         = { default = 0.6,     unit = "",       kind = "physical",  doc = "mean molecular weight; fixed by T_0 (0.6 ionised, 2.3 molecular)", symbol = "\\mu" }
+chi        = { default = 500.0,   unit = "",       kind = "physical",  doc = "r_0 / r_g", symbol = "\\chi" }
+rho_0      = { default = 1.0e-13, unit = "g/cm^3", kind = "physical",  doc = "density unit", symbol = "\\rho_0" }
+gamma      = { default = 1.3,     unit = "",       kind = "physical",  doc = "adiabatic index", symbol = "\\gamma" }
+r_center   = { default = 1.0,     unit = "r_0",    kind = "physical",  doc = "radius of the density maximum", symbol = "r_c" }
+C_prime    = { default = 0.2,     unit = "",       kind = "physical",  doc = "torus size parameter, 0 < C' < 0.5", symbol = "C'" }
+alpha      = { default = 0.0,     unit = "",       kind = "physical",  doc = "Shakura-Sunyaev alpha; 0 is inviscid", symbol = "\\alpha" }
 
-rho_atm      = { default = 1.0e-4,  unit = "rho_0", kind = "numerical", doc = "ambient density" }
-t_atm_frac   = { default = 1.0,     unit = "",      kind = "numerical", doc = "ambient p/rho in units of the torus mid-plane value" }
-visc_rho_cut = { default = 0.0,     unit = "rho_0", kind = "numerical", doc = "density below which viscosity is tapered off; 0 = 10 rho_atm" }
-dfloor       = { default = 1.0e-12, unit = "rho_0", kind = "numerical", doc = "density floor" }
-pfloor       = { default = 1.0e-10, unit = "",      kind = "numerical", doc = "pressure floor" }
+rho_atm      = { default = 1.0e-4,  unit = "rho_0", kind = "numerical", doc = "ambient density", symbol = "\\rho_\\mathrm{atm}" }
+t_atm_frac   = { default = 1.0,     unit = "",      kind = "numerical", doc = "ambient p/rho in units of the torus mid-plane value", symbol = "T_\\mathrm{atm}/T_c" }
+visc_rho_cut = { default = 0.0,     unit = "rho_0", kind = "numerical", doc = "density below which viscosity is tapered off; 0 = 10 rho_atm", symbol = "\\rho_\\mathrm{cut}" }
+dfloor       = { default = 1.0e-12, unit = "rho_0", kind = "numerical", doc = "density floor", symbol = "\\rho_\\mathrm{floor}" }
+pfloor       = { default = 1.0e-10, unit = "",      kind = "numerical", doc = "pressure floor", symbol = "p_\\mathrm{floor}" }
 pad_in       = { default = 0.62,    unit = "",      kind = "numerical", doc = "x1min = pad_in * r_in" }
 pad_out      = { default = 1.25,    unit = "",      kind = "numerical", doc = "x1max = pad_out * r_out" }
-cfl          = { default = 0.4,     unit = "",      kind = "numerical", doc = "Courant number" }
+cfl          = { default = 0.4,     unit = "",      kind = "numerical", doc = "Courant number", symbol = "C_\\mathrm{CFL}" }
 xorder       = { default = 2,       unit = "",      kind = "numerical", doc = "reconstruction order; 2 = PLM (3 needs nghost > 2 and overshoots the torus edge)" }
 integrator   = { default = "vl2",   unit = "",      kind = "numerical", doc = "time integrator" }
 
@@ -38,8 +53,8 @@ frames        = { default = 101,   unit = "",      kind = "run", doc = "prim sna
 uov_frames    = { default = 0,     unit = "",      kind = "run", doc = "force-balance snapshots (uov); 0 = none, they are larger than prim" }
 hst_per_orbit = { default = 20.0,  unit = "1/orbit", kind = "run", doc = "history rows per orbit" }
 restart_every = { default = 10.0,  unit = "orbit", kind = "run", doc = "restart dump cadence; 0 = none, and then the run cannot be resumed" }
-nx1           = { default = 128,   unit = "",      kind = "run", doc = "radial cells" }
-nx2           = { default = 128,   unit = "",      kind = "run", doc = "azimuthal cells" }
+nx1           = { default = 128,   unit = "",      kind = "run", doc = "radial cells", symbol = "N_r" }
+nx2           = { default = 128,   unit = "",      kind = "run", doc = "azimuthal cells", symbol = "N_\\phi" }
 mb1           = { default = 0,     unit = "",      kind = "run", doc = "MeshBlock radial size; 0 = whole grid" }
 mb2           = { default = 0,     unit = "",      kind = "run", doc = "MeshBlock azimuthal size; 0 = whole grid" }
 digits        = { default = 8,     unit = "",      kind = "run", doc = "significant digits in .tab snapshots" }

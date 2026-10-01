@@ -31,6 +31,7 @@ class Param:
     kind: str
     doc: str
     block: str | None = None      # set for variant parameters written straight into the input
+    symbol: str = ""              # mathtext for figures, e.g. \alpha
 
     def coerce(self, value):
         if isinstance(value, str) and not isinstance(self.default, str):
@@ -84,7 +85,7 @@ class Problem:
             if entry.get("kind") not in KINDS:
                 raise ProblemError(f"{name}: parameter {pname} has kind {entry.get('kind')!r}")
             self.params[pname] = Param(pname, entry["default"], entry.get("unit", ""),
-                                       entry["kind"], entry.get("doc", ""))
+                                       entry["kind"], entry.get("doc", ""), symbol=entry.get("symbol", ""))
         self.variants = load_toml(self.dir / "variants.toml") if (self.dir / "variants.toml").is_file() else {}
         self.variant = variant
         if variant:
@@ -95,7 +96,7 @@ class Problem:
             for pname, entry in self.variants[variant].get("params", {}).items():
                 self.params[pname] = Param(pname, entry["default"], entry.get("unit", ""),
                                            "physical", entry.get("doc", ""),
-                                           block=entry.get("block", "problem"))
+                                           block=entry.get("block", "problem"), symbol=entry.get("symbol", ""))
 
     @property
     def label(self) -> str:
@@ -220,3 +221,29 @@ def _append(inp: athinput.AthInput, block: str, key: str, value, doc: str = "") 
         insert -= 1
     line = f"{key} = {athinput._format(value)}"
     lines.insert(insert, f"{line}  # {doc}" if doc else line)
+
+
+def default_inputs(tree: Tree) -> list[tuple[str, str, str]]:
+    """(problem, state, detail) of each inputs/hydro/athinput.<problem> against what the plugin
+    renders at its defaults: current, stale (the keys differ) or missing. Layout is not compared."""
+    out = []
+    for name in tree.problem_names():
+        target = tree.root / "inputs" / "hydro" / f"athinput.{name}"
+        if not target.is_file():
+            out.append((name, "missing", f"ath input {name} --default writes it"))
+            continue
+        try:
+            pr = Problem(tree, name)
+            p = pr.defaults()
+            want = pr.render(p, pr.derive(p), {}).as_dict()
+        except Exception as exc:                               # noqa: BLE001
+            out.append((name, "error", f"{type(exc).__name__}: {exc}"))
+            continue
+        have = athinput.AthInput.read(target).as_dict()
+        diff = [f"<{b}>/{k}" for b in sorted(set(want) | set(have))
+                for k in sorted(set(want.get(b, {})) | set(have.get(b, {})))
+                if want.get(b, {}).get(k) != have.get(b, {}).get(k)]
+        out.append((name, "stale" if diff else "current",
+                    (f"{len(diff)} keys differ ({', '.join(diff[:4])}{', ...' if len(diff) > 4 else ''}); "
+                     f"ath input {name} --default") if diff else str(target.relative_to(tree.root))))
+    return out

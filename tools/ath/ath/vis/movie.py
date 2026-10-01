@@ -1,7 +1,8 @@
 """Animations: every frame drawn in parallel to PNG, then joined by ffmpeg.
 
-Colour limits are fixed from a sample of frames before drawing, so a colour means the
-same value from the first frame to the last.
+Colour limits and y axes are fixed from a sample of frames before drawing, so a colour or
+a height means the same value from the first frame to the last; the title keeps the time
+in a slot of fixed width (look.place_title). --free-axes lets every frame scale itself.
 """
 
 from __future__ import annotations
@@ -9,9 +10,10 @@ from __future__ import annotations
 import os
 import pathlib
 import shutil
+import signal
 import subprocess
 import tempfile
-from concurrent.futures import ProcessPoolExecutor
+from concurrent.futures import ProcessPoolExecutor, as_completed
 
 import numpy as np
 
@@ -33,7 +35,7 @@ def _fixed_limits(view, opts, ks):
                 continue
             v, axes = D.plane(f, name, opts.cut)
             v0 = D.plane(v0frame, name, opts.cut)[0] if v0frame is not None else None
-            v, _ = plots._normalise(v, f, axes, name, opts, v0)
+            v = plots._normalise(v, f, axes, name, opts, v0)
             fin = v[np.isfinite(v)]
             if not fin.size:
                 continue
@@ -65,9 +67,13 @@ def _view(src):
     return D.View(D.Loose(path, coord) if kind == "loose" else Run(path))
 
 
+def _worker_init():
+    os.nice(10)
+    signal.signal(signal.SIGTERM, signal.SIG_DFL)
+
+
 def _render(job):
     src, kind, k, opts, path, turn = job
-    import matplotlib.pyplot as plt
     view = _view(src)
     if kind == "map":
         fig = plots.map_figure(view, k, opts)
@@ -79,8 +85,7 @@ def _render(job):
     else:
         o = plots.Opts(**{**opts.__dict__, "frames": str(k)})
         fig = plots.forces_figure(view, o)
-    fig.savefig(path, dpi=110, facecolor=fig.get_facecolor())
-    plt.close(fig)
+    plots.save(fig, path, dpi=110)
     return path
 
 
@@ -100,8 +105,45 @@ def _cube_limits(view, opts, ks):
     return {name: (lo, float(fin.max()))}
 
 
+def _fixed_y(view, opts, ks, kind):
+    """(lo, hi, log) per profile panel, or (lo, hi, linthresh) for the forces, over a sample."""
+    sample = sorted(set(ks[:: max(1, len(ks) // 12)] + [ks[0], ks[-1]]))
+    if kind == "forces":
+        o = view.out_with("f_grav")
+        ys = []
+        for k in sample:
+            f = view.frame(k, out=o)
+            for n in opts.fields or list(f.fields):
+                ys.append(plots._reduce(f, n, "x1", None)[1])
+        y = np.concatenate(ys)
+        y = y[np.isfinite(y)]
+        if not y.size:
+            return {}
+        pad = 0.05 * max(abs(y.min()), abs(y.max()))
+        return {"forces": (float(y.min()) - pad, float(y.max()) + pad,
+                           max(float(np.nanpercentile(np.abs(y), 20)), 1e-300))}
+    first = view.frame(ks[-1])
+    fields = opts.fields or ([f for f in ("rho", "press", "vel2", "vel1") if f in first.fields]
+                             if first.mesh.dims > 1 else list(first.fields))
+    out = {}
+    for name in fields:
+        y = np.concatenate([plots._reduce(view.frame(k), name, opts.along, opts.at)[1] for k in sample])
+        y = y[np.isfinite(y)]
+        if not y.size:
+            continue
+        lo, hi = float(y.min()), float(y.max())
+        log = (opts.scale == "log" or (opts.scale == "auto" and name in plots.POSITIVE and lo > 0
+                                       and hi / lo > 100))
+        if log:
+            out[name] = (lo / 1.5, hi * 1.5, True)
+        else:
+            pad = 0.05 * (hi - lo or abs(hi) or 1.0)
+            out[name] = (lo - pad, hi + pad, False)
+    return out
+
+
 def movie(view, kind: str, opts, every: int = 1, fps: int = 12, workers: int | None = None,
-          out: pathlib.Path | None = None) -> pathlib.Path:
+          out: pathlib.Path | None = None, job=None, free_axes: bool = False) -> pathlib.Path:
     """Over time, or for a cube with spin also around it; one snapshot and spin is a turntable."""
     if not shutil.which("ffmpeg"):
         raise RuntimeError("ffmpeg is not installed")
@@ -112,10 +154,17 @@ def movie(view, kind: str, opts, every: int = 1, fps: int = 12, workers: int | N
         ks = ks * max(2, int(round(360.0 / abs(opts.spin))))
     if len(ks) < 2:
         raise ValueError("a movie needs at least two snapshots (or a cube with --spin)")
-    if kind == "map":
-        opts.fixed = _fixed_limits(view, opts, ks)
-    elif kind == "cube":
-        opts.fixed = _cube_limits(view, opts, ks)
+    plots.prepare(opts)
+    if not free_axes:
+        if kind == "map":
+            opts.fixed = _fixed_limits(view, opts, ks)
+        elif kind == "cube":
+            opts.fixed = _cube_limits(view, opts, ks)
+        elif kind in ("profile", "forces"):
+            opts.fixed_y = _fixed_y(view, opts, ks, kind)
+            if opts.legend == "best":                 # "best" moves with the curves
+                opts.legend = "upper right"
+    if kind == "cube":
         opts.res = min(opts.res, 320)
     stem = "_".join([kind] + (["-".join(opts.fields)] if opts.fields else [])
                     + ([opts.norm] if opts.norm != "none" else [])
@@ -124,11 +173,34 @@ def movie(view, kind: str, opts, every: int = 1, fps: int = 12, workers: int | N
     out.parent.mkdir(exist_ok=True)
     workers = workers or 2
     src = _source(view.run)
+    own = job is not None and job.rec.get("unit") == "frames"
+    label = out.stem
     with tempfile.TemporaryDirectory() as tmp:
-        jobs = [(src, kind, k, opts, f"{tmp}/f{i:05d}.png", i * opts.spin) for i, k in enumerate(ks)]
-        with ProcessPoolExecutor(max_workers=workers, initializer=os.nice, initargs=(10,)) as ex:
-            list(ex.map(_render, jobs))
+        tasks = [(src, kind, k, opts, f"{tmp}/f{i:05d}.png", i * opts.spin) for i, k in enumerate(ks)]
+        ex = ProcessPoolExecutor(max_workers=workers, initializer=_worker_init)
+        try:
+            futures = [ex.submit(_render, t) for t in tasks]
+            for done, fut in enumerate(as_completed(futures), 1):
+                fut.result()
+                if own:
+                    job.progress(done, len(tasks), f"frame {done} of {len(tasks)}")
+                elif job is not None:
+                    job.progress(job.rec["done"], detail=f"{label}: frame {done} of {len(tasks)}")
+        except BaseException:
+            for p in list(getattr(ex, "_processes", {}).values()):
+                p.terminate()
+            ex.shutdown(wait=False, cancel_futures=True)
+            raise
+        ex.shutdown()
+        if job is not None:
+            job.progress(job.rec["done"], detail=f"{label}: encoding")
         subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-framerate", str(fps), "-i", f"{tmp}/f%05d.png",
                         "-vf", "pad=ceil(iw/2)*2:ceil(ih/2)*2", "-c:v", "libx264", "-pix_fmt", "yuv420p",
                         str(out)], check=True)
+        # the last frame as a still for galleries, which cannot play H.264
+        shutil.copy2(f"{tmp}/f{len(tasks) - 1:05d}.png", poster(out))
     return out
+
+
+def poster(movie_path: pathlib.Path) -> pathlib.Path:
+    return movie_path.parent / f".{movie_path.stem}.poster.png"

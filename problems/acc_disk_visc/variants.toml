@@ -16,5 +16,5 @@ base_commit = "c43f48cf68ec8cfe90cd3500803778de036d2621"
 doc = "a non-axisymmetric v_r seed inside the torus, for measuring the Papaloizou-Pringle growth"
 
 [seed.params]
-pert_amp = { default = 0.0, doc = "seed amplitude of v_r, in units of the local c_s" }
-pert_m = { default = 0, doc = "seeded mode m; 0 seeds m = 1..4 with fixed phases" }
+pert_amp = { default = 0.0, doc = "seed amplitude of v_r, in units of the local c_s", symbol = "\\delta v_r/c_s" }
+pert_m = { default = 0, doc = "seeded mode m; 0 seeds m = 1..4 with fixed phases", symbol = "m_\\mathrm{seed}" }
