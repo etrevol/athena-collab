@@ -45,12 +45,25 @@
 			btn('movie', 'Movie…', 'device-camera-video'),
 			btn('rerun', 'Run again…', 'debug-restart'),
 			btn('compare', 'Compare…', 'diff'),
+			btn('note', s.note ? 'Edit note' : 'Note…', 'note'),
 			'<span class="spacer"></span>',
 			openBtn(join(s.dir, 'README.md'), 'README', 'markdown'),
 			openBtn(join(s.dir, 'athinput'), 'Input', 'file-code'),
 			btn('followLog', 'Log', 'output'),
 			btn('reveal', 'Folder', 'folder-opened'),
+			s.active ? '' : btn('delete', 'Delete', 'trash', 'quiet-danger'),
 		].join('');
+		const b = s.build;
+		const provenance = `<details${b.uncommitted || b.dirty ? ' open' : ''}><summary>build and source</summary><table class="kv">
+			<tr><td>binary</td><td class="mono">${esc(b.binary)}</td></tr>
+			<tr><td>commit</td><td class="mono">${esc(b.commit)} ${esc(b.branch)}${b.dirty ? ' <span class="warn-text">+ uncommitted changes</span>' : ''}</td></tr>
+			<tr><td>generator</td><td class="mono">${esc(b.pgen)} ${esc(b.pgenSha)}</td></tr>
+			${b.pluginSha ? `<tr><td>problem plugin</td><td class="mono">${esc(b.pluginSha)}</td></tr>` : ''}
+			<tr><td>configure</td><td class="mono">${esc(b.configure)}</td></tr>
+			${b.rerunOf ? `<tr><td>rerun of</td><td class="mono">${esc(b.rerunOf)}${b.exact ? ' (exact)' : ''}</td></tr>` : ''}
+			${s.figureSet ? `<tr><td>figures</td><td>preset ${esc(s.figureSet.preset)}${s.figureSet.style ? `, style ${esc(s.figureSet.style)}` : ''}</td></tr>` : ''}
+			</table>${b.source ? `<div class="hint"><span class="link" data-reveal="${esc(b.source)}">source/</span> keeps the generator and the problem plugin${b.uncommitted ? ', and the uncommitted diff of src/' : ''}: the run can be read and rebuilt as it was.
+			<span class="link" data-action="rerunExact">Run it again exactly</span></div>` : ''}</details>`;
 		const drop = p.drop ? `${p.drop.toFixed(p.drop < 10 ? 1 : 0)}×` : '-';
 		const stats = [
 			['ETA', p.eta], ['elapsed', p.elapsed], ['estimate', p.estimate], ['cycle', p.cycle],
@@ -80,17 +93,21 @@
 				<div class="card" id="health"></div>
 				<div class="card" id="params"></div>
 				<div class="card"><h2>${icon('graph')} Figures <span class="count" id="fig-count"></span>
-					<span class="right"><span class="link" data-action="redraw">redraw</span></span></h2><div class="gallery" id="gallery"></div></div>
+					<span class="right"><span class="link" data-action="redraw">redraw</span></span></h2><div id="rendering"></div><div class="gallery" id="gallery"></div></div>
 				<div class="card" id="log"></div>
 			</section>`);
-		put('head', header(s, 'Run'));
+		put('head', header(s, 'Run') + (s.note ? `<div class="note">${icon('note')}<span>${esc(s.note).replace(/\n/g, '<br>')}</span>`
+			+ `<span class="link" data-action="note">edit</span></div>` : ''));
 		put('toolbar', tools);
 		put('progress', `<div class="prog-top"><span class="big">${esc(p.now)}</span><span class="of">/ ${esc(p.total)} ${esc(p.unit)}</span>
 			<span class="pct">${(100 * pct).toFixed(1)}%</span></div>
 			<div class="bar ${cls(s.outcome)}"><span style="width:${(100 * pct).toFixed(2)}%"></span></div>
 			<div class="stats">${stats}</div>`);
 		put('health', `<h2>${icon('checklist')} Health <span class="count">${esc(s.verdict)}</span></h2>${checks}`);
-		put('params', `<h2>${icon('settings')} Parameters <span class="count">changed from the defaults</span></h2>${changed}${all}${derived}`);
+		put('params', `<h2>${icon('settings')} Parameters <span class="count">changed from the defaults</span></h2>${changed}${all}${derived}${provenance}`);
+		put('rendering', s.jobs.length ? s.jobs.map(j => `<div class="job">${icon('loading codicon-modifier-spin')}<span class="t">${esc(j.title)}</span>`
+			+ `<span class="jb"><span style="width:${(100 * j.fraction).toFixed(1)}%"></span></span><span class="muted">${esc(j.progress)}</span>`
+			+ `<span class="link" data-stopjob="${esc(j.id)}">stop</span></div>`).join('') : '');
 		put('log', `<h2>${icon('output')} Log <span class="right"><span class="link" data-open="${esc(join(s.dir, 'log.txt'))}">open log.txt</span></span></h2>
 			<pre class="log">${log || '<span class="muted">nothing yet</span>'}</pre>`);
 		figuresView(s.figures);
@@ -132,12 +149,14 @@
 		g.innerHTML = figs.map(f => {
 			const name = esc(f.name);
 			if (f.kind === 'image') {
+				const vec = f.vector ? `<span class="alt link" data-open="${esc(f.vector)}">${esc(f.vector.split('.').pop().toUpperCase())}</span>` : '';
 				return `<figure class="tile" data-open="${esc(f.path)}" title="open ${name}"><img src="${esc(f.uri)}" loading="lazy" alt="${name}">`
-					+ `<figcaption>${icon('file-media')}${name}</figcaption></figure>`;
+					+ `<figcaption>${icon('file-media')}${name}${vec}</figcaption></figure>`;
 			}
 			if (f.kind === 'video') {
+				const still = f.uri ? `<img src="${esc(f.uri)}" loading="lazy" alt="${name}">` : '';
 				return `<figure class="tile video" data-external="${esc(f.path)}" title="play in the system player">`
-					+ `<div class="poster">${icon('play-circle')}</div><figcaption>${icon('device-camera-video')}${name}`
+					+ `<div class="poster${still ? ' still' : ''}">${still}${icon('play-circle')}</div><figcaption>${icon('device-camera-video')}${name}`
 					+ `<span class="alt link" data-open="${esc(f.path)}">in VS Code</span></figcaption></figure>`;
 			}
 			return `<figure class="tile video" data-open="${esc(f.path)}"><div class="poster">${icon('file-pdf')}</div><figcaption>${name}</figcaption></figure>`;
@@ -278,7 +297,7 @@
 	});
 
 	document.addEventListener('click', ev => {
-		const t = ev.target.closest('[data-action],[data-open],[data-external],[data-dashboard],[data-col]');
+		const t = ev.target.closest('[data-action],[data-open],[data-external],[data-dashboard],[data-col],[data-stopjob],[data-reveal]');
 		if (!t) {
 			return;
 		}
@@ -297,6 +316,10 @@
 			vscode.postMessage({ cmd: 'external', path: t.dataset.external });
 		} else if (t.dataset.dashboard) {
 			vscode.postMessage({ cmd: 'dashboard', dir: t.dataset.dashboard });
+		} else if (t.dataset.stopjob) {
+			vscode.postMessage({ cmd: 'stopJob', id: t.dataset.stopjob });
+		} else if (t.dataset.reveal) {
+			vscode.postMessage({ cmd: 'reveal', path: t.dataset.reveal });
 		}
 	});
 

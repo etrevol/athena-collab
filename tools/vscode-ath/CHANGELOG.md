@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.3.0 - 2026-10-01
+
+- Rendering: figure sets and movies are jobs, listed under Runs → Rendering and in the
+  status bar with their progress, with Stop; a run's dashboard shows what is being drawn
+  for it.
+- The run form chooses the figures drawn when the run ends (a preset, a set of kinds, or
+  none) and their style; reruns keep the old run's set.
+- Draw Figure… and Make Movie… end in a text-and-style step: style, title, parameter block
+  and its place, labels, axis labels; save as a style, add to a preset. Movies keep fixed
+  axes unless asked otherwise.
+- Edit Figure Styles and Presets, Set Figure Defaults….
+- Run Again Exactly (same binary, same input), Note…, Delete….
+- The dashboard shows the build and source of a run, its note, PDFs on their PNG's tile and
+  a still for every movie; a PDF opens in the system viewer.
+- Typing a parameter name in the run form no longer leaves Start under the Enter key.
+
 ## 0.2.0 - 2026-10-01
 
 - 3D volumes: Draw Figure… and Make Movie… offer the cube (auto, surface, threshold,

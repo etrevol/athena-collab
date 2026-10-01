@@ -3,7 +3,7 @@ import * as assert from 'node:assert';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
-import { fmtDuration, fmtNum, outcome, parseJson, progressText, scan } from '../model';
+import { fmtDuration, fmtNum, jobProgress, outcome, parseJson, progressText, readJobs, scan } from '../model';
 
 test('Python JSON with Infinity and NaN parses, strings untouched', () => {
 	const d = parseJson('{"a": Infinity, "b": [-Infinity, NaN], "c": "NaN here", "d": 1}');
@@ -49,4 +49,22 @@ test('scan reads runs, a campaign and a dead run as lost', () => {
 	assert.strictEqual(progressText(s.runs[1]), '2.5 / 10 orbits');
 	assert.deepStrictEqual(s.sweeps[0].runs.map(r => r.name), ['b', 'a']);
 	fs.rmSync(root, { recursive: true });
+});
+
+test('jobs: a running job of a dead process has died, old finished ones are dropped', () => {
+	const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ath-jobs-'));
+	const d = path.join(root, '.ath', 'jobs');
+	fs.mkdirSync(d, { recursive: true });
+	const now = new Date(Date.now() - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 19);   // local, as ath writes it
+	const base = { kind: 'movie', title: 'map movie rho', pid: process.pid, started: now, updated: now, done: 41,
+		total: 101, unit: 'frames', detail: 'frame 41 of 101', outputs: [] };
+	fs.writeFileSync(path.join(d, 'b.json'), JSON.stringify({ ...base, id: 'b', status: 'running' }));
+	fs.writeFileSync(path.join(d, 'c.json'), JSON.stringify({ ...base, id: 'c', status: 'running', pid: 2 ** 22 + 7 }));
+	fs.writeFileSync(path.join(d, 'a.json'), JSON.stringify({ ...base, id: 'a', status: 'completed', ended: '2020-01-01T00:00:00',
+		outputs: ['x.mp4'] }));
+	const jobs = readJobs(root);
+	assert.deepStrictEqual(jobs.map(j => [j.id, j.status]), [['c', 'died'], ['b', 'running']]);
+	assert.strictEqual(jobProgress(jobs[1]), '41/101 frames (41%)');
+	assert.strictEqual(jobProgress({ ...jobs[1], status: 'completed', outputs: ['x.mp4'] }), '1 file');
+	fs.rmSync(root, { recursive: true, force: true });
 });

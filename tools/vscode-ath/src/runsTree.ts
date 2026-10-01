@@ -4,11 +4,12 @@ import * as path from 'path';
 import * as vscode from 'vscode';
 import { Monitor } from './monitor';
 import {
-	ACTIVE, Check, GroupInfo, RunInfo, changed, figures, fmtDuration, fmtNum, outcome, progressText,
+	ACTIVE, Check, GroupInfo, JobInfo, RunInfo, changed, figures, fmtDuration, fmtNum, jobProgress, outcome, progressText,
 } from './model';
 
 export type Node =
-	| { t: 'section'; key: 'active' | 'runs' | 'older' | 'sweeps' | 'verify'; label: string }
+	| { t: 'section'; key: 'rendering' | 'active' | 'runs' | 'older' | 'sweeps' | 'verify'; label: string }
+	| { t: 'job'; job: JobInfo }
 	| { t: 'run'; run: RunInfo; flat?: boolean }
 	| { t: 'group'; group: GroupInfo }
 	| { t: 'figs'; dir: string; files: string[] }
@@ -28,6 +29,7 @@ export function statusIcon(state: string): vscode.ThemeIcon {
 		case 'lost': return new vscode.ThemeIcon('question', c('charts.orange'));
 		case 'killed': return new vscode.ThemeIcon('circle-slash', c('charts.red'));
 		case 'stopped': return new vscode.ThemeIcon('debug-stop', c('descriptionForeground'));
+		case 'died': return new vscode.ThemeIcon('question', c('charts.orange'));
 		case 'info': return new vscode.ThemeIcon('info', c('descriptionForeground'));
 		case 'no data': return new vscode.ThemeIcon('circle-outline', c('descriptionForeground'));
 		default: return new vscode.ThemeIcon('circle-large-outline');
@@ -46,6 +48,9 @@ function runDescription(r: RunInfo, flat: boolean): string {
 	if (ch) {
 		parts.push(ch);
 	}
+	if (r.note) {
+		parts.push(`“${r.note.split('\n')[0].slice(0, 40)}”`);
+	}
 	if (ACTIVE.includes(r.status)) {
 		parts.push(progressText(r));
 		if (r.status === 'running' && r.progress.eta_s) {
@@ -62,6 +67,9 @@ export function runTooltip(r: RunInfo): vscode.MarkdownString {
 	md.appendMarkdown(`**${r.name}**  \n\`${r.id}\`\n\n`);
 	md.appendMarkdown(`${r.variant ? `${r.problem}:${r.variant}` : r.problem} · **${r.status}**`
 		+ (r.reason ? ` (${r.reason})` : '') + (r.health ? ` · verdict **${r.health.verdict}**` : '') + '\n\n');
+	if (r.note) {
+		md.appendMarkdown(`> ${r.note.replace(/\n/g, '  \n> ')}\n\n`);
+	}
 	const ch = changed(r);
 	if (ch.length) {
 		md.appendMarkdown('| changed | value |\n|---|---|\n'
@@ -91,6 +99,9 @@ export class RunsTree implements vscode.TreeDataProvider<Node> {
 		const s = this.monitor.snapshot;
 		if (!node) {
 			const out: Node[] = [];
+			if (s.jobs.length) {
+				out.push({ t: 'section', key: 'rendering', label: 'Rendering' });
+			}
 			if (this.monitor.active().length) {
 				out.push({ t: 'section', key: 'active', label: 'Active' });
 			}
@@ -101,11 +112,17 @@ export class RunsTree implements vscode.TreeDataProvider<Node> {
 			if (s.verify.length) {
 				out.push({ t: 'section', key: 'verify', label: 'Verification' });
 			}
-			return s.runs.length || s.sweeps.length || s.verify.length ? out : [];
+			return s.runs.length || s.sweeps.length || s.verify.length || s.jobs.length ? out : [];
 		}
 		switch (node.t) {
 			case 'section':
 				switch (node.key) {
+					case 'rendering': {
+						// what is drawing, and the last three that ended
+						const live = s.jobs.filter(j => j.status === 'running');
+						const ended = s.jobs.filter(j => j.status !== 'running').slice(0, 3);
+						return [...live, ...ended].map(job => ({ t: 'job', job }));
+					}
 					case 'active': return this.monitor.active().map(run => ({ t: 'run', run, flat: true }));
 					case 'runs': {
 						const head: Node[] = s.runs.slice(0, this.recent).map(run => ({ t: 'run', run }));
@@ -149,6 +166,7 @@ export class RunsTree implements vscode.TreeDataProvider<Node> {
 				return out;
 			}
 			case 'figs': return node.files.map(file => ({ t: 'file', file }));
+			case 'job': return node.job.outputs.filter((f, i, a) => a.indexOf(f) === i).map(file => ({ t: 'file', file }));
 			case 'checks': return node.checks.map(check => ({ t: 'check', owner: node.owner, check }));
 			default: return [];
 		}
@@ -162,10 +180,34 @@ export class RunsTree implements vscode.TreeDataProvider<Node> {
 			case 'section': {
 				const it = new vscode.TreeItem(node.label, node.key === 'older' ? Collapsed : Expanded);
 				it.id = `section:${node.key}`;
-				it.iconPath = new vscode.ThemeIcon({ active: 'pulse', runs: 'history', older: 'archive',
+				it.iconPath = new vscode.ThemeIcon({ rendering: 'paintcan', active: 'pulse', runs: 'history', older: 'archive',
 					sweeps: 'layers', verify: 'beaker' }[node.key]);
 				if (node.key === 'active') {
 					it.description = `${this.monitor.active().length}`;
+				}
+				if (node.key === 'rendering') {
+					const n = this.monitor.rendering().length;
+					it.description = n ? `${n} drawing` : 'recent';
+				}
+				return it;
+			}
+			case 'job': {
+				const j = node.job;
+				const it = new vscode.TreeItem(j.title, j.outputs.length && j.status !== 'running' ? Collapsed : None);
+				it.id = `job:${j.id}`;
+				const run = j.run_dir ? this.monitor.findRun(j.run_dir) : undefined;
+				it.description = [jobProgress(j), run?.name ?? j.run ?? ''].filter(Boolean).join(' · ');
+				const pct = j.total ? ` (${Math.round(100 * j.done / j.total)}%)` : '';
+				it.tooltip = new vscode.MarkdownString(`**${j.title}**${run ? ` of ${run.name}` : ''}  \n${j.status}${pct}: `
+					+ `${jobProgress(j)}  \nstarted ${j.started.replace('T', ' ')}` + (j.ended ? `, ended ${j.ended.replace('T', ' ')}` : '')
+					+ (j.status === 'running' ? '  \n\nStop ends it; what is finished stays.' : ''));
+				it.iconPath = j.status === 'running' ? new vscode.ThemeIcon('loading~spin', new vscode.ThemeColor('charts.purple'))
+					: statusIcon(j.status);
+				it.contextValue = `job.${j.status}`;
+				if (j.status !== 'running' && j.outputs.length) {
+					it.command = { command: 'ath.openFile', title: 'Open', arguments: [j.outputs[j.outputs.length - 1]] };
+				} else if (j.run_dir) {
+					it.command = { command: 'ath.openDashboard', title: 'Open Dashboard', arguments: [j.run_dir] };
 				}
 				return it;
 			}

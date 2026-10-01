@@ -84,12 +84,18 @@ main steps with buttons that do them. Or, in short:
 
 ![Runs, campaigns and verification](media/screenshots/runs.png)
 
-- **Active** first (only while something runs), then **Single runs**, **Campaigns** and
+![Rendering: a movie being drawn, with Stop](media/screenshots/rendering.png)
+
+- **Rendering** first while figures or a movie are being drawn (and for ten minutes after):
+  each job with its progress (`41/101 frames`), **Stop** inline, and its files once done.
+  Figure sets drawn when a run ends appear here too.
+- **Active** (only while something runs), then **Single runs**, **Campaigns** and
   **Verification**, newest first. The icon is the state and the verdict: running,
-  queued, ok, warn, FAIL, collapsed, stopped.
+  queued, ok, warn, FAIL, collapsed, stopped. A run's note shows after its name.
 - Under each run: its figures, its health checks, `README.md`, `log.txt` and the input.
 - Right-click: dashboard, log in a terminal, folder, check, compare, draw, movie, stop,
-  resume, run again with changes, attach to a study, copy the id.
+  resume, run again with changes, run again exactly, note, attach to a study, copy the id,
+  delete.
 - **Problems**: each problem's parameters by kind (physical, numerical, run, build) with
   defaults, units and documentation; click a parameter to start a run with it changed.
   Variants show how far the base generator has moved since they forked.
@@ -105,7 +111,12 @@ A run's dashboard (above) updates while the run goes:
   chips to choose; mass columns are drawn relative to t = 0, the timestep in log);
 - the health checks `ath check` wrote: floors at every history row, the margin above
   them, the mass budget through the boundaries, drift, the timestep;
-- changed and derived parameters, the figure gallery, the end of the log.
+- changed and derived parameters; **build and source**: the binary, the commit (and whether
+  the tree had uncommitted changes), the generator's and the problem plugin's hashes, the
+  figure preset, and a link to `source/`, the copy of what the run was built from;
+- the figure gallery, with what is being drawn for the run and a *stop* link; a PDF drawn
+  for a paper sits on its PNG's tile, a movie shows its last frame;
+- the run's note, and the end of the log.
 
 Campaigns show the spread of outcomes and a table of runs with the parameters that vary;
 verification sessions show every check, grouped, with its number.
@@ -119,7 +130,13 @@ verification sessions show every check, grouped, with its number.
 The form lists every parameter of the problem with its current value; pick one to change
 it, or type `alpha=0.01 orbits=50` and Enter. Raw input keys pass through
 (`time/cfl_number=0.3`). **Checks and estimate** runs `ath`'s checks and cost estimate
-without starting anything; a FAIL offers *Run anyway*.
+without starting anything; a FAIL offers *Run anyway*. **Figures** chooses what is drawn
+when the run ends: your default preset, another preset, a set of kinds for this run, or
+nothing; **Style** how it reads. Typing a name filters the list; Enter then opens what
+matches, never Start.
+
+*Run Again Exactly* repeats a run with its own binary and input file, byte for byte;
+*Run Again with Changes…* opens the form on its parameters and keeps its figure set.
 
 ### Figures, movies and volumes
 
@@ -134,6 +151,34 @@ with its spin; `.tab`, `.vtk` and `.athdf` are read.
 A volume is rendered by marching rays through the data, as in athena-desktop: *auto*
 (the bulk see-through), *surface* (a lit level surface), *threshold*, *mip*. A movie of a
 volume runs through time, or with one snapshot turns the camera round it.
+
+![The text-and-style step](media/screenshots/vis-form.png)
+
+Before it draws, a last step sets how the figure reads: the **style**, the **title** (a
+template: `{run}`, `{time}`, `{field}`, any parameter such as `{alpha}`, mathtext in `$…$`),
+the **parameter block** (which parameters, and where: beside, below, in the title, in a
+corner, nowhere), **labels** (`rho=$\Sigma$` renames the symbol and keeps the unit; any other
+text replaces the whole label), the axis labels, more `ath vis` options. *Save as a style…*
+keeps these settings under a name; *Add to a preset…* adds the figure to a preset, so every
+run of that preset draws it.
+
+In a movie the colour limits, the y axes and the title stand still: they are fixed over the
+whole run before the first frame is drawn, and the time sits in a slot as wide as its widest
+value. *Axes: free* lets each frame scale itself. A movie renders in the background; its
+progress and **Stop** are under Runs → Rendering.
+
+### Styles and presets
+
+Labels are written as an article would: symbols in mathtext, with the run's coordinates
+(v_φ in cylindrical, v_θ in spherical), and units from the problem
+(`ρ / ρ₀`, `t / P_orb`). Three styles are built in: **screen** (the default), **paper**
+(serif type with matching mathematics, ticks inside, panels (a), (b), PDF with a PNG beside
+it) and **talk** (large type). A preset is a list of figures, each a kind or a table of
+options, movies included.
+
+Both live in `~/.config/ath/vis.toml`; **Edit Figure Styles and Presets** opens it (with an
+example the first time), **Set Figure Defaults…** chooses the default style and the
+default preset — the one every run draws when it ends.
 
 ### Input files that know the code
 
@@ -152,8 +197,8 @@ Files named `athinput*` open as **Athena++ input**: highlighting, outline, foldi
 
 ### Status bar and notifications
 
-The status bar shows `N running · M queued`; it turns amber when a run's timestep has
-fallen more than tenfold. When a run, a campaign or a verification ends, a notification
+The status bar shows `N running · M queued` and `K rendering`; it turns amber when a run's
+timestep has fallen more than tenfold. When a run, a campaign or a verification ends, a notification
 gives its verdict with buttons to its dashboard or figures.
 
 ## Commands
@@ -165,8 +210,11 @@ All under **Athena:** in the Command Palette.
 | Run Problem… | the form; start, or dry-run with checks and estimate |
 | Open Dashboard | a run, campaign or verification |
 | Check Health | `ath check`: verdict and README |
-| Redraw Standard Figures / Draw Figure… / Make Movie… | `ath vis` |
-| Stop / Resume / Run Again with Changes… | the life of a run |
+| Redraw Figures / Draw Figure… / Make Movie… | `ath vis` |
+| Stop Rendering | `ath jobs stop`: a figure set or movie being drawn |
+| Edit Figure Styles and Presets / Set Figure Defaults… | `~/.config/ath/vis.toml`, `ath presets` |
+| Stop / Resume / Run Again with Changes… / Run Again Exactly | the life of a run |
+| Note… / Delete… | `ath note`, `ath rm` (asks first) |
 | Compare With… | input differences and history overlay |
 | Follow Log in Terminal / Reveal Folder / Copy Id | |
 | Attach to Study… / New Study… | `materials/studies` |
@@ -192,7 +240,7 @@ All under **Athena:** in the Command Palette.
 - The views read the files `ath` writes into every run folder: `run.json` (what was run),
   `status.json` (state, process ids), `progress.json` (time, cycle, dt, ETA),
   `health.json` (verdict and checks); `sweep.json` and `verify.json` for campaigns and
-  verification. A file watcher updates them at once, a poll every 2 s while something
+  verification; `.ath/jobs/*.json` for what is being drawn. A file watcher updates them at once, a poll every 2 s while something
   runs (every 15 s otherwise) covers what the watcher cannot see.
 - Every action is an `ath --json` call; *Output → ath* shows each one with what it said.
 - Dashboards are web views themed by VS Code's own colours, so they follow the theme.

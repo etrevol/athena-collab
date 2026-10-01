@@ -8,7 +8,7 @@ import * as vscode from 'vscode';
 import { Ath } from './ath';
 import { readHst, thin } from './hst';
 import {
-	ACTIVE, GroupInfo, RunInfo, changed, dtDrop, figures, fmtDuration, fmtNum, hstFile, outcome, tail,
+	ACTIVE, GroupInfo, RunInfo, changed, dtDrop, figures, fmtDuration, fmtNum, hstFile, jobProgress, outcome, poster, tail,
 } from './model';
 import { Monitor } from './monitor';
 
@@ -31,6 +31,10 @@ export class Dashboards implements vscode.WebviewPanelSerializer {
 		const panel = vscode.window.createWebviewPanel('ath.dashboard', path.basename(dir),
 			vscode.ViewColumn.Active, this.options(dir));
 		this.adopt(panel, dir);
+	}
+
+	close(dir: string): void {
+		this.panels.get(dir)?.panel.dispose();
 	}
 
 	async deserializeWebviewPanel(panel: vscode.WebviewPanel, state: any): Promise<void> {
@@ -130,11 +134,16 @@ class Dashboard implements vscode.Disposable {
 		return group ? this.groupState(group) : undefined;
 	}
 
+	// a PDF or SVG drawn for a paper has a PNG beside it: one tile, the vector file linked from it
 	private figureList(dir: string) {
-		return figures(dir).map(f => ({
+		const all = figures(dir);
+		const png = new Set(all.filter(f => /\.png$/i.test(f)).map(f => f.slice(0, -4)));
+		const vector = new Map(all.filter(f => /\.(pdf|svg)$/i.test(f) && png.has(f.slice(0, -4))).map(f => [f.slice(0, -4), f]));
+		return all.filter(f => !(/\.(pdf|svg)$/i.test(f) && png.has(f.slice(0, -4)))).map(f => ({
 			name: path.basename(f), path: f,
 			kind: /\.(png|svg|gif)$/i.test(f) ? 'image' : /\.mp4$/i.test(f) ? 'video' : 'file',
-			uri: /\.(png|svg|gif)$/i.test(f) ? this.uri(f) : '',
+			uri: /\.(png|svg|gif)$/i.test(f) ? this.uri(f) : /\.mp4$/i.test(f) && fs.existsSync(poster(f)) ? this.uri(poster(f)) : '',
+			vector: vector.get(f.slice(0, -4)) ?? '',
 		}));
 	}
 
@@ -177,6 +186,20 @@ class Dashboard implements vscode.Disposable {
 			userColumns: hst ? hst.columns.filter(c => !BUILTIN.has(c)) : [],
 			active: ACTIVE.includes(r.status),
 			resumable: ['stopped', 'failed', 'lost', 'collapsed'].includes(r.status),
+			note: r.note ?? '',
+			build: {
+				binary: r.build?.binary ? path.basename(path.dirname(r.build.binary)) : '',
+				commit: (r.build?.git?.commit ?? '').slice(0, 10), branch: r.build?.git?.branch ?? '',
+				dirty: !!r.build?.git?.dirty, configure: (r.build?.configure ?? []).join(' '),
+				pgen: r.source?.pgen ?? '', pgenSha: (r.source?.pgen_sha1 ?? r.build?.pgen_sha1 ?? '').slice(0, 10),
+				pluginSha: (r.source?.problem_sha1 ?? '').slice(0, 10), uncommitted: !!r.source?.uncommitted,
+				source: r.source && fs.existsSync(path.join(r.dir, 'source')) ? path.join(r.dir, 'source') : '',
+				rerunOf: r.rerunOf ?? '', exact: !!r.exact,
+			},
+			figureSet: r.figureSet ? { preset: r.figureSet.preset ?? '', style: r.figureSet.style ?? '' } : null,
+			jobs: this.monitor.snapshot.jobs.filter(j => j.run_dir === r.dir && j.status === 'running')
+				.map(j => ({ id: j.id, title: j.title, progress: jobProgress(j),
+					fraction: j.total ? j.done / j.total : 0 })),
 		};
 	}
 
@@ -220,6 +243,16 @@ class Dashboard implements vscode.Disposable {
 			case 'ready':
 				this.push(true);
 				break;
+			case 'reveal':
+				vscode.commands.executeCommand('revealInExplorer', vscode.Uri.file(m.path));
+				break;
+			case 'stopJob': {
+				const job = this.monitor.snapshot.jobs.find(j => j.id === m.id);
+				if (job) {
+					vscode.commands.executeCommand('ath.stopJob', { t: 'job', job });
+				}
+				break;
+			}
 		}
 	}
 

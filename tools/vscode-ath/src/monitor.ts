@@ -6,14 +6,14 @@ import * as fs from 'fs';
 import * as path from 'path';
 import * as vscode from 'vscode';
 import { Ath } from './ath';
-import { ACTIVE, BAD, GroupInfo, RunInfo, Snapshot, allRuns, dtDrop, fmtDuration, outcome, scan } from './model';
+import { ACTIVE, BAD, GroupInfo, JobInfo, RunInfo, Snapshot, allRuns, dtDrop, fmtDuration, jobProgress, outcome, readJobs, scan } from './model';
 
 const FAST_MS = 2000;
 const IDLE_MS = 15000;
 const VERDICT_WAIT_MS = 120000;
 
 export class Monitor implements vscode.Disposable {
-	snapshot: Snapshot = { runs: [], sweeps: [], verify: [] };
+	snapshot: Snapshot = { runs: [], sweeps: [], verify: [], jobs: [] };
 	private emitter = new vscode.EventEmitter<Snapshot>();
 	readonly onDidChange = this.emitter.event;
 	private timer: NodeJS.Timeout | undefined;
@@ -31,9 +31,11 @@ export class Monitor implements vscode.Disposable {
 		const watcher = vscode.workspace.createFileSystemWatcher(
 			new vscode.RelativePattern(vscode.Uri.file(ath.results),
 				'**/{status,progress,health,run,sweep,verify,results}.json'));
+		const jobs = vscode.workspace.createFileSystemWatcher(
+			new vscode.RelativePattern(vscode.Uri.file(path.join(ath.root, '.ath', 'jobs')), '*.json'));
 		const poke = () => this.soon();
 		this.disposables.push(watcher, watcher.onDidChange(poke), watcher.onDidCreate(poke),
-			watcher.onDidDelete(poke), this.bar, this.emitter);
+			watcher.onDidDelete(poke), jobs, jobs.onDidChange(poke), jobs.onDidCreate(poke), this.bar, this.emitter);
 		this.refresh();
 	}
 
@@ -52,7 +54,7 @@ export class Monitor implements vscode.Disposable {
 		clearTimeout(this.timer);
 		try {
 			this.snapshot = fs.existsSync(this.ath.results) ? scan(this.ath.results)
-				: { runs: [], sweeps: [], verify: [] };
+				: { runs: [], sweeps: [], verify: [], jobs: readJobs(this.ath.root) };
 		} catch (e) {
 			this.ath.output.appendLine(`scan failed: ${e}`);
 		}
@@ -64,7 +66,7 @@ export class Monitor implements vscode.Disposable {
 		}
 		this.updateBar();
 		this.first = false;
-		const busy = this.active().length > 0 || this.pending.size > 0
+		const busy = this.active().length > 0 || this.pending.size > 0 || this.rendering().length > 0
 			|| [...this.snapshot.sweeps, ...this.snapshot.verify].some(g => ACTIVE.includes(g.status));
 		this.timer = setTimeout(() => this.refresh(), busy ? FAST_MS : IDLE_MS);
 	}
@@ -72,6 +74,10 @@ export class Monitor implements vscode.Disposable {
 	active(): RunInfo[] {
 		return allRuns(this.snapshot).filter(r => ACTIVE.includes(r.status))
 			.sort((a, b) => (a.status === b.status ? 0 : a.status === 'running' ? -1 : 1));
+	}
+
+	rendering(): JobInfo[] {
+		return this.snapshot.jobs.filter(j => j.status === 'running');
 	}
 
 	findRun(dir: string): RunInfo | undefined {
@@ -86,7 +92,8 @@ export class Monitor implements vscode.Disposable {
 		const s = this.snapshot;
 		const runs = allRuns(s).map(r => `${r.dir}|${r.status}|${r.progress.updated}|${r.health?.verdict}`);
 		const groups = [...s.sweeps, ...s.verify].map(g => `${g.dir}|${g.status}|${g.verdict}`);
-		return runs.join(';') + '#' + groups.join(';');
+		const jobs = s.jobs.map(j => `${j.id}|${j.status}|${j.done}|${j.detail}`);
+		return runs.join(';') + '#' + groups.join(';') + '#' + jobs.join(';');
 	}
 
 	private mode(): string {
@@ -172,22 +179,25 @@ export class Monitor implements vscode.Disposable {
 
 	private updateBar(): void {
 		const act = this.active();
+		const drawing = this.rendering();
 		const running = act.filter(r => r.status === 'running');
 		const queued = act.length - running.length;
 		const trouble = running.filter(r => (dtDrop(r.progress) ?? 1) > 10);
-		if (!act.length) {
+		if (!act.length && !drawing.length) {
 			this.bar.text = '$(pulse) ath';
 			this.bar.tooltip = 'Nothing running. Click for recent runs.';
 			this.bar.backgroundColor = undefined;
 		} else {
-			this.bar.text = `$(sync~spin) ${running.length} running` + (queued ? ` · ${queued} queued` : '');
+			this.bar.text = [act.length ? `$(sync~spin) ${running.length} running` + (queued ? ` · ${queued} queued` : '') : '',
+				drawing.length ? `$(paintcan) ${drawing.length} rendering` : ''].filter(Boolean).join('  ');
 			const md = new vscode.MarkdownString();
-			md.appendMarkdown(act.map(r => {
+			md.appendMarkdown([...act.map(r => {
 				const pct = r.progress.fraction !== undefined ? `${(100 * r.progress.fraction).toFixed(1)}%` : '';
 				const eta = r.progress.eta_s ? `ETA ${fmtDuration(r.progress.eta_s)}` : '';
 				const drop = dtDrop(r.progress);
 				return `**${r.name}** ${r.status} ${pct} ${eta}` + (drop && drop > 10 ? ` · dt down ${drop.toFixed(0)}x` : '');
-			}).join('  \n'));
+			}), ...drawing.map(j => `$(paintcan) **${j.title}** ${jobProgress(j)}`)].join('  \n'));
+			md.supportThemeIcons = true;
 			this.bar.tooltip = md;
 			this.bar.backgroundColor = trouble.length ? new vscode.ThemeColor('statusBarItem.warningBackground') : undefined;
 		}

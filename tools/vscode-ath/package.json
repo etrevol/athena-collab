@@ -2,7 +2,7 @@
 	"name": "athena-workbench",
 	"displayName": "Athena++ Workbench",
 	"description": "Runs, campaigns, verification, figures and input files of an Athena++ tree driven by ath.",
-	"version": "0.2.0",
+	"version": "0.3.0",
 	"publisher": "etrevol",
 	"license": "BSD-3-Clause",
 	"repository": {
@@ -135,7 +135,7 @@
 			},
 			{
 				"command": "ath.redraw",
-				"title": "Redraw Standard Figures",
+				"title": "Redraw Figures",
 				"category": "Athena",
 				"icon": "$(graph)"
 			},
@@ -275,6 +275,42 @@
 				"command": "ath.openFile",
 				"title": "Open",
 				"category": "Athena"
+			},
+			{
+				"command": "ath.stopJob",
+				"title": "Stop Rendering",
+				"category": "Athena",
+				"icon": "$(debug-stop)"
+			},
+			{
+				"command": "ath.delete",
+				"title": "Delete…",
+				"category": "Athena",
+				"icon": "$(trash)"
+			},
+			{
+				"command": "ath.note",
+				"title": "Note…",
+				"category": "Athena",
+				"icon": "$(note)"
+			},
+			{
+				"command": "ath.rerunExact",
+				"title": "Run Again Exactly",
+				"category": "Athena",
+				"icon": "$(debug-rerun)"
+			},
+			{
+				"command": "ath.editPresets",
+				"title": "Edit Figure Styles and Presets",
+				"category": "Athena",
+				"icon": "$(symbol-color)"
+			},
+			{
+				"command": "ath.visDefaults",
+				"title": "Set Figure Defaults…",
+				"category": "Athena",
+				"icon": "$(settings)"
 			}
 		],
 		"menus": {
@@ -290,6 +326,10 @@
 				{
 					"command": "ath.lint",
 					"when": "editorLangId == athinput"
+				},
+				{
+					"command": "ath.stopJob",
+					"when": "true"
 				}
 			],
 			"view/title": [
@@ -322,6 +362,16 @@
 					"command": "ath.newStudy",
 					"when": "view == ath.studies",
 					"group": "navigation@1"
+				},
+				{
+					"command": "ath.editPresets",
+					"when": "view == ath.runs",
+					"group": "more@2"
+				},
+				{
+					"command": "ath.visDefaults",
+					"when": "view == ath.runs",
+					"group": "more@3"
 				}
 			],
 			"view/item/context": [
@@ -454,6 +504,31 @@
 					"command": "ath.reveal",
 					"when": "viewItem =~ /^problem\\b/",
 					"group": "5_other@1"
+				},
+				{
+					"command": "ath.stopJob",
+					"when": "viewItem == job.running",
+					"group": "inline@1"
+				},
+				{
+					"command": "ath.stopJob",
+					"when": "viewItem == job.running",
+					"group": "1_control@1"
+				},
+				{
+					"command": "ath.note",
+					"when": "viewItem =~ /^run\\./",
+					"group": "5_other@0"
+				},
+				{
+					"command": "ath.rerunExact",
+					"when": "viewItem =~ /^run\\.(completed|failed|stopped|collapsed|killed|lost)/",
+					"group": "4_control@4"
+				},
+				{
+					"command": "ath.delete",
+					"when": "viewItem =~ /^(run|sweep|verify)\\.(completed|failed|stopped|collapsed|killed|lost|done|unknown)/",
+					"group": "9_danger@1"
 				}
 			],
 			"explorer/context": [
@@ -553,7 +628,7 @@
 					{
 						"id": "run",
 						"title": "Run a problem",
-						"description": "Pick a problem, change parameters in the form (or type alpha=0.01 orbits=50), check the estimate, start. The dashboard opens and follows the run.\n[Run a problem](command:ath.runProblem)",
+						"description": "Pick a problem, change parameters in the form (or type alpha=0.01 orbits=50), choose the figures drawn when it ends and their style, check the estimate, start. The dashboard opens and follows the run.\n[Run a problem](command:ath.runProblem)",
 						"media": {
 							"image": "media/screenshots/run-form.png",
 							"altText": "The run form"
@@ -577,7 +652,7 @@
 					{
 						"id": "draw",
 						"title": "Draw it, in 2D or as a volume",
-						"description": "Maps, profiles, space-time, diagnostics, modes, 3D volumes and movies, from a run or from any folder of Athena++ output (right-click it in the Explorer). Every coordinate system is drawn in real space.\n[Draw a figure](command:ath.draw)",
+						"description": "Maps, profiles, space-time, diagnostics, modes, 3D volumes and movies, from a run or from any folder of Athena++ output (right-click it in the Explorer). Every coordinate system is drawn in real space. The last step sets how a figure reads: style (screen, paper, talk or yours), title, parameter block, labels. A movie keeps its axes still and renders in the background, under Runs → Rendering, where Stop ends it.\n[Draw a figure](command:ath.draw)\n[Edit styles and presets](command:ath.editPresets)",
 						"media": {
 							"image": "media/screenshots/cube.png",
 							"altText": "A 3D volume"

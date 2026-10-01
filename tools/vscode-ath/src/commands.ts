@@ -8,7 +8,7 @@ import * as vscode from 'vscode';
 import { Ath } from './ath';
 import { AthinputSupport } from './athinput';
 import { Dashboards } from './dashboard';
-import { RunInfo, allRuns, fmtDuration, fmtNum, outcome, parseJson } from './model';
+import { JobInfo, RunInfo, allRuns, fmtDuration, fmtNum, jobProgress, outcome, parseJson } from './model';
 import { Monitor } from './monitor';
 import { Problems, ProblemsTree, StudiesTree } from './problemsTree';
 import { statusIcon } from './runsTree';
@@ -67,6 +67,12 @@ export class Commands {
 		c('ath.lint', this.lint);
 		c('ath.openFile', this.openFile);
 		c('ath.openExternal', this.openExternal);
+		c('ath.stopJob', this.stopJob);
+		c('ath.delete', this.delete);
+		c('ath.note', this.note);
+		c('ath.rerunExact', this.rerunExact);
+		c('ath.editPresets', this.editPresets);
+		c('ath.visDefaults', this.visDefaults);
 	}
 
 	// -- targets -----------------------------------------------------------------------------
@@ -162,9 +168,12 @@ export class Commands {
 	// The parameter form: every parameter with its value, a click changes one, typing
 	// `key=value ...` sets several; raw input keys (block/key=value) pass through to ath.
 	private async form(problem: string, variant: string | undefined, base: Record<string, unknown>,
-		title: string, changes: Map<string, string>, focus?: string): Promise<{ changes: Map<string, string>; tag: string } | 'dry' | undefined> {
+		title: string, changes: Map<string, string>, focus?: string, look: Look = {}): Promise<FormResult | 'dry' | undefined> {
 		const info = await this.problems.get(problem);
 		let tag = '';
+		const presets = await this.presets(problem).catch(() => undefined);
+		const defaultPreset = presets?.presets.find(p => p.default)?.name ?? 'standard';
+		const defaultStyle = presets?.styles.find(st => st.default)?.name ?? 'screen';
 		const params = Object.values(info.params);
 		const edit = async (name: string) => {
 			const p = info.params[name];
@@ -194,6 +203,9 @@ export class Commands {
 				{ label: '$(play) Start', description: summary + (tag ? ` · tag ${tag}` : ''), act: 'start', alwaysShow: true },
 				{ label: '$(checklist) Checks and estimate', description: 'dry run: nothing starts', act: 'dry', alwaysShow: true },
 				{ label: '$(tag) Tag', description: tag || 'a few words for the run name', act: 'tag', alwaysShow: true },
+				{ label: '$(graph) Figures', description: `${look.figures ?? `${defaultPreset} (your default)`} · drawn when it ends`,
+					act: 'figures', alwaysShow: true },
+				{ label: '$(symbol-color) Style', description: look.style ?? `${defaultStyle} (your default)`, act: 'style', alwaysShow: true },
 			];
 			const body: (vscode.QuickPickItem & { name?: string })[] = [];
 			for (const kind of ['physical', 'numerical', 'run', 'build']) {
@@ -211,9 +223,12 @@ export class Commands {
 				}
 			}
 			qp.items = [...head, ...body];
+			// while a name is typed, Start must not stay first: Enter would launch instead of opening it
 			const typed = (s: string) => {
 				if (/\S+=\S+/.test(s)) {
 					qp.items = [{ label: `$(edit) set ${s.trim()}`, act: 'set', alwaysShow: true }, ...head, ...body];
+				} else if (s.trim()) {
+					qp.items = [...head.map(h => ({ ...h, alwaysShow: false })), ...body];
 				} else {
 					qp.items = [...head, ...body];
 				}
@@ -230,7 +245,15 @@ export class Commands {
 				return undefined;
 			}
 			if (choice.act === 'start') {
-				return { changes, tag };
+				return { changes, tag, ...look };
+			}
+			if (choice.act === 'figures') {
+				look.figures = (await this.pickFigures(problem, look.figures)) ?? look.figures;
+				continue;
+			}
+			if (choice.act === 'style') {
+				look.style = (await this.pickStyle(problem, look.style)) ?? look.style;
+				continue;
 			}
 			if (choice.act === 'dry') {
 				await this.dryRun(problem, variant, changes);
@@ -329,7 +352,8 @@ export class Commands {
 		if (!res || res === 'dry') {
 			return;
 		}
-		await this.start([...this.args(problem, variant, res.changes), ...(res.tag ? ['--tag', res.tag] : [])], label);
+		await this.start([...this.args(problem, variant, res.changes), ...(res.tag ? ['--tag', res.tag] : []),
+			...lookArgs(res)], label);
 	}
 
 	private async rerun(arg?: any): Promise<void> {
@@ -338,12 +362,14 @@ export class Commands {
 			return;
 		}
 		const r = t.run;
-		const res = await this.form(r.problem, r.variant ?? undefined, r.params, `Run ${r.name} again with changes`, new Map());
+		const res = await this.form(r.problem, r.variant ?? undefined, r.params, `Run ${r.name} again with changes`, new Map(),
+			undefined, { figures: r.figureSet?.preset, style: r.figureSet?.style ?? undefined });
 		if (!res || res === 'dry') {
 			return;
 		}
 		const d = await vscode.window.withProgress({ location: vscode.ProgressLocation.Notification, title: `ath: starting a rerun of ${r.name}…` },
-			() => this.ath.json(['rerun', r.dir, ...[...res.changes].map(([k, v]) => `${k}=${v}`), ...(res.tag ? ['--tag', res.tag] : [])]));
+			() => this.ath.json(['rerun', r.dir, ...[...res.changes].map(([k, v]) => `${k}=${v}`), ...(res.tag ? ['--tag', res.tag] : []),
+				...lookArgs(res)]));
 		this.monitor.refresh();
 		if (d.dir) {
 			this.dashboards.open(d.dir);
@@ -474,14 +500,9 @@ export class Commands {
 				args.push('--frames', fr);
 			}
 		}
-		const extra = await vscode.window.showInputBox({ title: 'more options (optional)',
-			placeHolder: kind.label === 'cube' ? '--r 0,30  --opacity 0.5  --level 0.6  --bg light  --unwrap'
-				: '--cmap viridis --scale log --r 0.4,5 --unwrap --vectors --norm azimuthal --at x1=1.0 --cut x2=pi/2',
-			prompt: 'ath vis --help lists them all; Enter to draw' });
-		if (extra === undefined) {
+		if (!(await this.visForm(args, kind.label, t.dir, false))) {
 			return;
 		}
-		args.push(...(extra.match(/(?:[^\s']+|'[^']*')+/g) ?? []).map(s => s.replace(/^'|'$/g, '')));
 		const d = await vscode.window.withProgress({ location: vscode.ProgressLocation.Notification,
 			title: `ath: drawing ${kind.label} of ${t.name}…`, cancellable: true },
 		(_p, token) => this.ath.json(args, token));
@@ -585,9 +606,13 @@ export class Commands {
 				args.push('--every', every);
 			}
 		}
-		const d = await vscode.window.withProgress({ location: vscode.ProgressLocation.Notification,
-			title: `ath: rendering a movie of ${t.name} (two workers, low priority)…`, cancellable: true },
-		(_p, token) => this.ath.json(args, token));
+		if (!(await this.visForm(args, kind.label, t.dir, true))) {
+			return;
+		}
+		vscode.window.setStatusBarMessage(`$(paintcan) rendering a movie of ${t.name}: progress and Stop under Runs → Rendering`, 8000);
+		setTimeout(() => this.monitor.refresh(), 1500);
+		const d = await vscode.window.withProgress({ location: vscode.ProgressLocation.Window,
+			title: `ath: movie of ${t.name}` }, () => this.ath.json(args));
 		const file = d.figures?.[0];
 		if (!file) {
 			return;
@@ -629,6 +654,289 @@ export class Commands {
 		await vscode.window.showTextDocument(doc, { preview: true });
 		if (d.figure) {
 			await this.openFile(d.figure, true);
+		}
+	}
+
+	// -- styles, presets, the text on a figure ---------------------------------------------------
+
+	private presetCache = new Map<string, { at: number; data: PresetList }>();
+
+	private async presets(problem?: string): Promise<PresetList> {
+		const key = problem ?? '';
+		const hit = this.presetCache.get(key);
+		if (hit && Date.now() - hit.at < 5000) {
+			return hit.data;
+		}
+		const data = await this.ath.json<PresetList>(['presets', ...(problem ? ['-p', problem] : [])]);
+		this.presetCache.set(key, { at: Date.now(), data });
+		return data;
+	}
+
+	private async pickFigures(problem: string, now?: string): Promise<string | undefined> {
+		const d = await this.presets(problem);
+		type It = vscode.QuickPickItem & { value?: string };
+		const ordered = [...d.presets].sort((a, b) => Number(b.default) - Number(a.default));
+		const items: It[] = ordered.map(p => ({
+			label: `${p.name === now ? '$(check) ' : ''}${p.name}${p.default ? '  (default)' : ''}`, value: p.name,
+			description: p.figures.map(f => typeof f === 'string' ? f : (f.name ?? f.kind) + (f.movie ? ' movie' : '')).join(', ') || 'nothing',
+			detail: p.style ? `style ${p.style}` : undefined,
+		}));
+		items.push({ label: '', kind: vscode.QuickPickItemKind.Separator },
+			{ label: '$(list-selection) Choose kinds…', description: 'a set of your own for this run', value: '*' },
+			{ label: '$(gear) Edit presets…', description: 'vis.toml: presets, styles, the defaults', value: '!' });
+		const pick = await vscode.window.showQuickPick(items, { title: 'Figures drawn when the run ends',
+			placeHolder: 'a preset; your default is marked' });
+		if (!pick?.value) {
+			return undefined;
+		}
+		if (pick.value === '!') {
+			await this.editPresets();
+			return undefined;
+		}
+		if (pick.value === '*') {
+			const kinds = await vscode.window.showQuickPick(d.kinds.map(k => ({ label: k })),
+				{ title: 'Figure kinds', canPickMany: true });
+			return kinds?.length ? kinds.map(k => k.label).join(',') : undefined;
+		}
+		return pick.value;
+	}
+
+	private async pickStyle(problem?: string, now?: string): Promise<string | undefined> {
+		const d = await this.presets(problem);
+		const pick = await vscode.window.showQuickPick(d.styles.map(st => ({
+			label: `${st.name === now ? '$(check) ' : ''}${st.name}${st.default ? '  (default)' : ''}`, value: st.name,
+			description: `${st.font} ${st.font_size}pt · ${st.format} · title ${st.title || 'none'} · parameters ${st.info} (${st.info_pos})`,
+		})), { title: 'Style', placeHolder: 'type, title, parameter block, format' });
+		return pick?.value;
+	}
+
+	// Style, title, parameter block, labels and the rest; false when the user backs out.
+	private async visForm(args: string[], kind: string, dir: string, movie: boolean): Promise<boolean> {
+		const run = this.monitor.findRun(dir);
+		const st: Record<string, string> = {};
+		const labels: string[] = [];
+		let extra = '';
+		let free = false;
+		const infoChoices = ['short', 'physics', 'full', 'none'];
+		for (;;) {
+			type It = vscode.QuickPickItem & { act: string };
+			const items: It[] = [
+				{ label: movie ? '$(play) Render' : '$(paintcan) Draw', description: args.slice(2).join(' '), act: 'go', alwaysShow: true },
+				{ label: '$(symbol-color) Style', description: st.style ?? 'your default', act: 'style' },
+				{ label: '$(whole-word) Title', description: st.title ?? "the style's: {run} {time}, {field} …", act: 'title' },
+				{ label: '$(list-unordered) Parameter block', description: `${st.info ?? "the style's"} · ${st.infoPos ?? 'where the style puts it'}`, act: 'info' },
+				{ label: '$(tag) Labels', description: labels.join('; ') || 'rename a field, column or coordinate', act: 'labels' },
+				{ label: '$(arrow-both) Axis labels', description: [st.xlabel && `x: ${st.xlabel}`, st.ylabel && `y: ${st.ylabel}`,
+					st.clabel && `colour: ${st.clabel}`].filter(Boolean).join(' · ') || 'generated', act: 'axes' },
+				...(movie ? [{ label: '$(lock) Axes', description: free ? 'free: each frame scales itself' : 'fixed over the movie', act: 'free' }] : []),
+				{ label: '$(settings) More options', description: extra || (kind === 'cube' ? '--r 0,30 --opacity 0.5 --bg light'
+					: '--cmap viridis --scale log --r 0.4,5 --unwrap --vectors --cut x2=pi/2'), act: 'extra' },
+				{ label: '$(save) Save as a style…', description: st.saveStyle ?? 'keep these text settings under a name', act: 'saveStyle' },
+				...(!movie ? [{ label: '$(add) Add to a preset…', description: st.preset ?? 'draw this figure for every run of that preset', act: 'preset' }] : []),
+			];
+			const pick = await vscode.window.showQuickPick(items, { title: `${movie ? 'Movie' : 'Figure'}: text and style`,
+				placeHolder: 'Enter on the first item draws; the others change how it reads' });
+			if (!pick) {
+				return false;
+			}
+			const ask = async (key: string, title: string, prompt: string, placeHolder = '') => {
+				const v = await vscode.window.showInputBox({ title, prompt, value: st[key] ?? '', placeHolder });
+				if (v !== undefined) {
+					st[key] = v;
+				}
+			};
+			switch (pick.act) {
+				case 'go': {
+					const add = (flag: string, key: string) => st[key] !== undefined && args.push(flag, st[key]);
+					add('--style', 'style');
+					add('--title', 'title');
+					add('--info', 'info');
+					add('--info-pos', 'infoPos');
+					add('--xlabel', 'xlabel');
+					add('--ylabel', 'ylabel');
+					add('--clabel', 'clabel');
+					add('--save-style', 'saveStyle');
+					add('--add-to-preset', 'preset');
+					labels.forEach(l => args.push('--label', l));
+					if (free) {
+						args.push('--free-axes');
+					}
+					args.push(...(extra.match(/(?:[^\s']+|'[^']*')+/g) ?? []).map(x => x.replace(/^'|'$/g, '')));
+					return true;
+				}
+				case 'style':
+					st.style = (await this.pickStyle(run?.problem, st.style)) ?? st.style;
+					break;
+				case 'title':
+					await ask('title', 'Title', 'placeholders: {run} {time} {t} {field} {name} {cycle} {problem} and any parameter, '
+						+ 'e.g. {alpha}; mathtext in $…$; empty for none', '$\\alpha$ = {alpha},  {time}');
+					break;
+				case 'info': {
+					const what = await vscode.window.showQuickPick([...infoChoices.map(c => ({ label: c })), { label: 'custom…' }],
+						{ title: 'Parameter block: which parameters', placeHolder: 'short: the physical ones you changed' });
+					if (!what) {
+						break;
+					}
+					st.info = what.label === 'custom…'
+						? (await vscode.window.showInputBox({ title: 'parameters, comma-separated', placeHolder: 'alpha,C_prime,nx1' })) ?? st.info
+						: what.label;
+					if (st.info === 'none') {
+						break;
+					}
+					const where = await vscode.window.showQuickPick(['right', 'below', 'title', 'upper right', 'upper left',
+						'lower right', 'lower left'], { title: 'Parameter block: where' });
+					if (where) {
+						st.infoPos = where;
+					}
+					break;
+				}
+				case 'labels': {
+					const v = await vscode.window.showInputBox({ title: 'Labels', value: labels.join('; '),
+						prompt: 'key=text; key=text. A bare $symbol$ renames and keeps the unit; any other text is the whole label',
+						placeHolder: 'rho=$\\Sigma$; vel1=radial velocity; time=$t$ / orbits' });
+					if (v !== undefined) {
+						labels.splice(0, labels.length, ...v.split(';').map(x => x.trim()).filter(x => x.includes('=')));
+					}
+					break;
+				}
+				case 'axes':
+					await ask('xlabel', 'x-axis label', 'empty keeps the generated one');
+					await ask('ylabel', 'y-axis label', 'empty keeps the generated one');
+					if (['map', 'cube', 'deviation', 'spacetime'].includes(kind)) {
+						await ask('clabel', 'colour-bar label', 'empty keeps the generated one');
+					}
+					for (const k of ['xlabel', 'ylabel', 'clabel']) {
+						if (st[k] === '') {
+							delete st[k];
+						}
+					}
+					break;
+				case 'free':
+					free = !free;
+					break;
+				case 'extra':
+					extra = (await vscode.window.showInputBox({ title: 'More options', value: extra,
+						prompt: 'ath vis --help lists them all' })) ?? extra;
+					break;
+				case 'saveStyle':
+					await ask('saveStyle', 'Save as a style', 'a name; the style, title, parameter block and labels above are saved');
+					break;
+				case 'preset': {
+					const d = await this.presets(run?.problem).catch(() => undefined);
+					const names = (d?.presets ?? []).map(p => p.name).filter(n => n !== 'none');
+					const pick2 = await vscode.window.showQuickPick([...names, '$(add) new…'], { title: 'Add this figure to the preset' });
+					if (pick2 === '$(add) new…') {
+						await ask('preset', 'New preset', 'a name');
+					} else if (pick2) {
+						st.preset = pick2;
+					}
+					break;
+				}
+			}
+		}
+	}
+
+	private async editPresets(): Promise<void> {
+		const d = await this.presets();
+		const file = d.path;
+		if (!fs.existsSync(file)) {
+			fs.mkdirSync(path.dirname(file), { recursive: true });
+			fs.writeFileSync(file, PRESETS_TEMPLATE);
+		}
+		this.presetCache.clear();
+		await vscode.window.showTextDocument(vscode.Uri.file(file));
+	}
+
+	private async visDefaults(): Promise<void> {
+		const which = await vscode.window.showQuickPick([
+			{ label: 'Default style', description: 'how every figure reads unless asked otherwise', value: 'style' },
+			{ label: 'Default preset', description: 'what every run draws when it ends', value: 'preset' },
+		], { title: 'Figure defaults' });
+		if (!which) {
+			return;
+		}
+		const name = which.value === 'style' ? await this.pickStyle()
+			: await this.pickFigures(this.problems.names()[0] ?? '', undefined);
+		if (!name) {
+			return;
+		}
+		await this.ath.json(['presets', 'default', which.value, name, ...(which.value === 'preset' ? ['-p', this.problems.names()[0] ?? ''] : [])]);
+		this.presetCache.clear();
+		vscode.window.setStatusBarMessage(`$(check) default ${which.value}: ${name}`, 5000);
+	}
+
+	// -- jobs, notes, deleting -------------------------------------------------------------------
+
+	private async stopJob(arg?: any): Promise<void> {
+		let job: JobInfo | undefined = arg?.t === 'job' ? arg.job : undefined;
+		if (!job) {
+			const live = this.monitor.rendering();
+			if (!live.length) {
+				vscode.window.showInformationMessage('nothing is rendering');
+				return;
+			}
+			const pick = await vscode.window.showQuickPick(live.map(j => ({ label: j.title, description: jobProgress(j), job: j })),
+				{ placeHolder: 'stop which' });
+			job = pick?.job;
+		}
+		if (!job) {
+			return;
+		}
+		await this.ath.json(['jobs', 'stop', job.id]);
+		vscode.window.setStatusBarMessage(`$(debug-stop) stopping ${job.title}; finished files stay`, 5000);
+		setTimeout(() => this.monitor.refresh(), 1000);
+	}
+
+	private async delete(arg?: any): Promise<void> {
+		const t = await this.pickRun(arg, 'delete which', false);
+		if (!t) {
+			return;
+		}
+		const run = t.run;
+		if (run && ['running', 'queued'].includes(run.status)) {
+			throw new Error(`${t.name} is ${run.status}; stop it first`);
+		}
+		const size = dirSize(t.dir);
+		const what = t.kind === 'run' ? 'run' : t.kind === 'sweep' ? 'campaign (every run in it)' : 'verification';
+		const ok = await vscode.window.showWarningMessage(`Delete ${what} ${t.name}?`, { modal: true,
+			detail: `${this.ath.rel(t.dir)}, ${(size / 1e6).toFixed(1)} MB: data, figures, input, log. This cannot be undone.` }, 'Delete');
+		if (ok !== 'Delete') {
+			return;
+		}
+		this.dashboards.close?.(t.dir);
+		await this.ath.json(['rm', t.dir, '--yes']);
+		this.monitor.refresh();
+		vscode.window.setStatusBarMessage(`$(trash) deleted ${t.name}`, 5000);
+	}
+
+	private async note(arg?: any): Promise<void> {
+		const t = await this.pickRun(arg, 'note on which run');
+		if (!t?.run) {
+			return;
+		}
+		const v = await vscode.window.showInputBox({ title: `Note on ${t.name}`, value: t.run.note ?? '',
+			prompt: 'why it exists, what it showed; shown in the tooltip and on the dashboard. Empty removes it' });
+		if (v === undefined) {
+			return;
+		}
+		await this.ath.json(v.trim() ? ['note', t.dir, v.trim()] : ['note', t.dir, '--clear']);
+		this.monitor.refresh();
+	}
+
+	private async rerunExact(arg?: any): Promise<void> {
+		const t = await this.pickRun(arg, 'run exactly again: which run');
+		if (!t?.run) {
+			return;
+		}
+		const ok = await vscode.window.showInformationMessage(`Run ${t.name} again exactly?`, { modal: true,
+			detail: 'The same binary and the same input file, byte for byte: a reproduction, not a new experiment.' }, 'Run');
+		if (ok !== 'Run') {
+			return;
+		}
+		const d = await this.ath.json(['rerun', t.dir, '--exact']);
+		this.monitor.refresh();
+		if (d.dir) {
+			this.dashboards.open(d.dir);
 		}
 	}
 
@@ -932,7 +1240,9 @@ export class Commands {
 		}
 		const uri = vscode.Uri.file(file);
 		const column = beside ? vscode.ViewColumn.Beside : undefined;
-		if (/\.(png|jpe?g|gif|svg|mp4|webm|pdf)$/i.test(file)) {
+		if (/\.pdf$/i.test(file)) {
+			await this.openExternal(file);                      // VS Code has no PDF viewer of its own
+		} else if (/\.(png|jpe?g|gif|svg|mp4|webm)$/i.test(file)) {
 			await vscode.commands.executeCommand('vscode.open', uri, column);
 		} else if (/\.md$/i.test(file)) {
 			await vscode.commands.executeCommand('markdown.showPreview', uri);
@@ -954,3 +1264,64 @@ export class Commands {
 	}
 }
 
+
+interface Look {
+	figures?: string;
+	style?: string;
+}
+
+type FormResult = { changes: Map<string, string>; tag: string } & Look;
+
+interface PresetList {
+	path: string;
+	kinds: string[];
+	styles: { name: string; default: boolean; font: string; font_size: number; format: string; title: string;
+		info: string; info_pos: string }[];
+	presets: { name: string; default: boolean; style?: string | null;
+		figures: (string | { kind: string; name?: string; movie?: boolean })[] }[];
+}
+
+function lookArgs(l: Look): string[] {
+	return [...(l.figures ? ['--figures', l.figures] : []), ...(l.style ? ['--style', l.style] : [])];
+}
+
+function dirSize(dir: string): number {
+	let n = 0;
+	const walk = (d: string) => {
+		for (const e of fs.readdirSync(d, { withFileTypes: true })) {
+			const p = path.join(d, e.name);
+			if (e.isDirectory()) {
+				walk(p);
+			} else if (e.isFile()) {
+				n += fs.statSync(p).size;
+			}
+		}
+	};
+	try {
+		walk(dir);
+	} catch {
+		// a file went away while counting
+	}
+	return n;
+}
+
+const PRESETS_TEMPLATE = `# ath vis: figure styles and presets. \`ath presets\` lists them, \`ath vis --help\` explains the keys.
+#
+# default_style  = "screen"        # screen | paper | talk | one of yours
+# default_preset = "standard"      # what every run draws when it ends
+#
+# [styles.thesis]
+# base     = "paper"               # start from a built-in style
+# title    = "{field},  {time}"    # {run} {time} {t} {field} {name} {cycle} {problem} {<parameter>}
+# info     = "alpha, C_prime"      # none | short | physics | full | a list of parameters
+# info_pos = "upper right"         # right | below | title | upper/lower left/right | none
+# font_size = 10
+# labels   = { rho = "$\\Sigma$", time = "$t$ / orbits" }
+#
+# [presets.quick]
+# style   = "screen"
+# figures = ["history", "diagnostics", { kind = "map", fields = ["rho"], frames = "0,mid,-1" }]
+#
+# [presets.movies]
+# figures = [{ kind = "map", fields = ["rho"], norm = "azimuthal", movie = true }]
+`;

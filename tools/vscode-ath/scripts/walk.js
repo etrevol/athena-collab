@@ -123,6 +123,31 @@ async function main() {
 		await sleep(800);
 		await shot('run-dashboard-figures');
 	});
+	await step('torus3d', async () => {
+		await athena();
+		await win.locator('.monaco-list-row:has-text("pp_torus3d · ok")').first().click();
+		await sleep(5000);
+		const f = await dashboardFrame();
+		await f.evaluate(() => window.scrollTo(0, 1600));
+		await sleep(1500);
+		await shot('torus3d-dashboard');
+	});
+	await step('rendering', async () => {
+		// a movie drawn from the terminal shows up under Runs -> Rendering, with Stop
+		const child = require('child_process').spawn(path.join(ROOT, 'ath'), ['vis', 'seed-ppi-m1-atm', 'map', '-f', 'rho',
+			'--norm', 'azimuthal', '--movie', '--out', path.join(os.tmpdir(), 'ath-walk-movie.mp4')],
+		{ cwd: ROOT, env: { ...process.env, ATH_ROOT: ROOT }, stdio: 'ignore' });
+		await athena();
+		await sleep(7000);
+		await shot('rendering');
+		await win.locator('.monaco-list-row:has-text("map movie")').first().click({ button: 'right' });
+		await sleep(800);
+		await shot('rendering-menu');
+		await win.locator('.action-label:has-text("Stop Rendering")').first().click();
+		await sleep(4000);
+		await shot('rendering-stopped');
+		child.kill();
+	});
 	await step('campaign', async () => {
 		await athena();
 		await row('alpha-scan').click();
@@ -155,6 +180,16 @@ async function main() {
 		await win.keyboard.type('alpha=0.01 orbits=0.3', { delay: 15 });
 		await sleep(800);
 		await shot('run-form-typed');
+		await win.keyboard.press('Control+A');
+		await win.keyboard.press('Backspace');
+		await win.keyboard.type('Figures', { delay: 15 });          // a name filters; Start no longer leads
+		await sleep(600);
+		await shot('run-form-filtered');
+		await win.keyboard.press('Enter');
+		await sleep(2500);
+		await shot('run-form-figures');
+		await win.keyboard.press('Escape');
+		await sleep(1200);
 		await win.keyboard.press('Escape');
 		await sleep(400);
 		await win.keyboard.press('Escape');
@@ -260,6 +295,34 @@ async function main() {
 		await win.keyboard.press('Enter');
 		await sleep(25000);
 		await shot('draw-folder-cube');
+	});
+	await step('visform', async () => {
+		await palette('Athena: Draw Figure');
+		await sleep(1500);
+		await win.keyboard.type('seed-ppi-m1-atm', { delay: 15 });
+		await sleep(600);
+		await win.keyboard.press('Enter');
+		const pick = async (text) => {
+			await sleep(1200);
+			if (text) {
+				await win.keyboard.type(text, { delay: 20 });
+				await sleep(500);
+			}
+			await win.keyboard.press('Enter');
+		};
+		await pick('map');
+		await pick('');                                       // fields: the default set
+		await pick('');                                       // the last snapshot
+		await sleep(1500);
+		await shot('vis-form');
+		await win.keyboard.type('Style', { delay: 15 });
+		await sleep(500);
+		await win.keyboard.press('Enter');
+		await sleep(2500);
+		await shot('vis-form-style');
+		await win.keyboard.press('Escape');
+		await sleep(800);
+		await win.keyboard.press('Escape');
 	});
 	await step('walkthrough', async () => {
 		await palette('Welcome: Open Walkthrough');

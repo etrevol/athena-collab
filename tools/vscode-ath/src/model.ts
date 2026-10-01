@@ -63,6 +63,32 @@ export interface RunInfo {
 	timeUnit: number;
 	timeUnitName: string;
 	tlim: number;
+	note?: string;
+	build?: { binary?: string; configure?: string[]; pgen_sha1?: string; git?: { commit?: string; branch?: string; dirty?: boolean } };
+	source?: { commit?: string; pgen?: string; pgen_sha1?: string; problem_sha1?: string; uncommitted?: boolean };
+	figureSet?: { preset?: string; style?: string | null; list?: unknown[] };
+	rerunOf?: string;
+	exact?: boolean;
+}
+
+// A figure set or a movie being drawn: .ath/jobs/<id>.json, written by ath as it goes.
+export interface JobInfo {
+	id: string;
+	kind: 'figures' | 'movie';
+	title: string;
+	run?: string | null;
+	run_dir?: string | null;
+	pid: number;
+	started: string;
+	updated: string;
+	ended?: string | null;
+	status: 'running' | 'completed' | 'stopped' | 'failed' | 'died';
+	done: number;
+	total: number;
+	unit: string;
+	detail: string;
+	outputs: string[];
+	error?: string | null;
 }
 
 export interface GroupInfo {
@@ -84,6 +110,7 @@ export interface Snapshot {
 	runs: RunInfo[];
 	sweeps: GroupInfo[];
 	verify: GroupInfo[];
+	jobs: JobInfo[];
 }
 
 // Python's json writes NaN and Infinity, which JSON.parse refuses.
@@ -158,7 +185,51 @@ export function readRun(dir: string, parent?: RunInfo['parent']): RunInfo | unde
 		timeUnit: spec.time_unit ?? 1,
 		timeUnitName: spec.time_unit_name ?? 't',
 		tlim: spec.tlim ?? 0,
+		note: spec.note ?? undefined,
+		build: spec.build, source: spec.source,
+		figureSet: typeof spec.figures === 'object' && spec.figures ? spec.figures : undefined,
+		rerunOf: spec.rerun_of, exact: !!spec.exact,
 	};
+}
+
+// Jobs still running, and those that ended within the last ten minutes; a running job
+// whose process is gone has died.
+export function readJobs(root: string, recentMs = 600000): JobInfo[] {
+	const dir = path.join(root, '.ath', 'jobs');
+	let names: string[];
+	try {
+		names = fs.readdirSync(dir).filter(f => f.endsWith('.json'));
+	} catch {
+		return [];
+	}
+	const out: JobInfo[] = [];
+	const now = Date.now();
+	for (const f of names) {
+		const j = readJson(path.join(dir, f)) as JobInfo | undefined;
+		if (!j) {
+			continue;
+		}
+		if (j.status === 'running' && !alive(j.pid)) {
+			j.status = 'died';
+		}
+		const ended = Date.parse(j.ended ?? j.updated ?? '');
+		if (j.status === 'running' || (isFinite(ended) && now - ended < recentMs)) {
+			out.push(j);
+		}
+	}
+	return out.sort((a, b) => b.id.localeCompare(a.id));
+}
+
+export function jobProgress(j: JobInfo): string {
+	const count = j.total ? `${j.done}/${j.total} ${j.unit}` : `${j.done} ${j.unit}`;
+	if (j.status === 'running') {
+		const pct = j.total ? ` (${Math.round(100 * j.done / j.total)}%)` : '';
+		return j.unit === 'frames' || !j.detail ? count + pct : `${count}${pct} · ${j.detail}`;
+	}
+	if (j.status === 'completed') {
+		return `${j.outputs.length} file${j.outputs.length === 1 ? '' : 's'}`;
+	}
+	return `${j.status} at ${count}${j.error ? ` · ${j.error}` : ''}`;
 }
 
 function groupStatus(own: Status | undefined, runs: RunInfo[], pid?: number): Status {
@@ -220,6 +291,7 @@ export function readVerify(dir: string): GroupInfo | undefined {
 export function scan(results: string): Snapshot {
 	const byNewest = (a: { id: string }, b: { id: string }) => b.id.localeCompare(a.id);
 	return {
+		jobs: readJobs(path.dirname(results)),
 		runs: subdirs(path.join(results, 'runs')).map(d => readRun(d))
 			.filter((r): r is RunInfo => !!r).sort(byNewest),
 		sweeps: subdirs(path.join(results, 'sweeps')).map(readSweep)
@@ -306,8 +378,14 @@ export function listFiles(dir: string, exts: string[]): string[] {
 	}
 }
 
+// a movie's still is .<name>.poster.png beside it, hidden here
 export function figures(dir: string): string[] {
-	return listFiles(path.join(dir, 'figs'), ['.png', '.svg', '.pdf', '.mp4', '.gif']);
+	return listFiles(path.join(dir, 'figs'), ['.png', '.svg', '.pdf', '.mp4', '.gif'])
+		.filter(f => !path.basename(f).startsWith('.'));
+}
+
+export function poster(movie: string): string {
+	return path.join(path.dirname(movie), `.${path.basename(movie, path.extname(movie))}.poster.png`);
 }
 
 export function hstFile(dir: string): string | undefined {
