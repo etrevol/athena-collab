@@ -206,8 +206,10 @@ def cmd_run(tree, a, out):
     if a.dry_run:
         return out.done(EXIT_FAIL if any(c[0] == "FAIL" for c in checks) else 0)
     disk.require(tree, est.get("bytes", 0))
+    from .vis import record
+    figs = record(pr, a.figures, a.style)
     run = runs.prepare(tree, a.problem, overrides(a.set), tag=a.tag or "", variant=a.variant,
-                       force=a.force, log=out.say)
+                       force=a.force, log=out.say, extra={"figures": figs})
     runs.launch(tree, run)
     out.put("run", run.id)
     out.put("dir", str(run.dir))
@@ -372,6 +374,20 @@ def cmd_show(tree, a, out):
                 f"cycle {pg.get('cycle')}, dt {pg.get('dt'):.3g}")
     size = sum(f.stat().st_size for f in run.data.glob("*") if f.is_file())
     out.say(f"  data      {disk.human(size)}")
+    b, src = spec.get("build", {}), spec.get("source", {})
+    g = b.get("git", {})
+    out.say(f"  build     {pathlib.Path(b.get('binary', '?')).parent.name}, commit {g.get('commit', '?')[:10]}"
+            f"{' + uncommitted changes' if g.get('dirty') else ''}, {' '.join(b.get('configure', []))}")
+    if src:
+        kept = "source/ keeps the generator, the problem plugin" + (" and the uncommitted diff" if src.get("uncommitted") else "")
+        out.say(f"  source    {src.get('pgen')} {src.get('pgen_sha1', '')[:10]}; {kept}")
+    if spec.get("exact") or spec.get("rerun_of"):
+        out.say(f"  rerun of  {spec.get('rerun_of')}" + (" (exact: same binary, same input)" if spec.get("exact") else ""))
+    figs = spec.get("figures")
+    if isinstance(figs, dict):
+        out.say(f"  figures   preset {figs.get('preset')}" + (f", style {figs['style']}" if figs.get("style") else ""))
+    if spec.get("note"):
+        out.say(f"  note      {spec['note']}")
     if h:
         out.say(f"  verdict   {h['verdict']}")
         for c in h["checks"]:
@@ -433,6 +449,27 @@ def cmd_compare(tree, a, out):
                 va, vb = base.get(block, {}).get(k), other.get(block, {}).get(k)
                 if va != vb:
                     diffs.append([f"<{block}>/{k}", va, vb, r.id])
+    out.say("build and generator")
+    brows = []
+    for r in runs_:
+        sp = r.spec()
+        b, src = sp.get("build", {}), sp.get("source", {})
+        brows.append([r.id[:40], pathlib.Path(b.get("binary", "?")).parent.name,
+                      b.get("git", {}).get("commit", "?")[:10] + ("+" if b.get("git", {}).get("dirty") else ""),
+                      (b.get("pgen_sha1") or "?")[:10], (src.get("problem_sha1") or "-")[:10]])
+    out.table(brows, ["run", "binary", "commit", "pgen sha1", "plugin sha1"])
+    out.put("builds", brows)
+    gens = [r.dir / "source" / r.spec().get("source", {}).get("pgen", "-") for r in runs_]
+    if len(runs_) == 2 and all(p.is_file() for p in gens) and gens[0].read_bytes() != gens[1].read_bytes():
+        import difflib
+        diff = list(difflib.unified_diff(gens[0].read_text().splitlines(), gens[1].read_text().splitlines(),
+                                         runs_[0].id, runs_[1].id, lineterm="", n=2))
+        out.say(f"  the generators differ in {sum(1 for l in diff if l[:1] in '+-' and l[:3] not in ('+++', '---'))} lines:")
+        for line in diff[:60]:
+            out.say("    " + line)
+        out.put("pgen_diff", diff)
+    elif brows and len({r[1] for r in brows}) == 1:
+        out.say("  the same binary")
     out.say("input differences (first run against each other)")
     out.table(diffs, ["key", runs_[0].id[:40], "other", "run"]) if diffs else out.say("  none")
     out.put("input_diff", diffs)
@@ -512,15 +549,102 @@ def cmd_rerun(tree, a, out):
     from . import registry, runs
     old = registry.resolve(tree, a.ref)
     spec = old.spec()
-    ov = {**spec.get("overrides", {}), **overrides(a.set)}
-    run = runs.prepare(tree, spec["problem"], ov, tag=a.tag or f"rerun-{spec.get('name') or ''}".rstrip("-"),
-                       variant=spec.get("variant"), log=out.say)
-    same = run.spec()["build"]["binary"] == spec["build"]["binary"]
-    runs.launch(tree, run)
-    out.say(f"started {run.id} with {'the same binary' if same else 'a rebuilt binary (sources changed)'}")
+    if a.exact:
+        if a.set:
+            raise ValueError("--exact repeats the run as it was; changes need a plain rerun")
+        run = runs.prepare_exact(tree, old, tag=a.tag or "")
+        runs.launch(tree, run)
+        out.say(f"started {run.id}: the binary and input of {old.id}, unchanged")
+    else:
+        ov = {**spec.get("overrides", {}), **overrides(a.set)}
+        figs = spec.get("figures")
+        if a.figures or a.style or not isinstance(figs, dict):
+            from .vis import record
+            figs = record(old.problem(tree), a.figures, a.style)
+        run = runs.prepare(tree, spec["problem"], ov, tag=a.tag or f"rerun-{spec.get('name') or ''}".rstrip("-"),
+                           variant=spec.get("variant"), log=out.say, extra={"figures": figs, "rerun_of": old.id})
+        same = run.spec()["build"]["binary"] == spec["build"]["binary"]
+        runs.launch(tree, run)
+        out.say(f"started {run.id} with {'the same binary' if same else 'a rebuilt binary (sources changed)'}")
     out.put("run", run.id)
     out.put("dir", str(run.dir))
     return out.done()
+
+
+def cmd_rm(tree, a, out):
+    """Delete runs or sweeps; never one that is still going."""
+    from . import disk, registry, sweep
+    targets = []
+    for ref in a.refs:
+        kind, t = _target(tree, ref)
+        if kind == "sweep":
+            live = [r for _, r in sweep.run_objects(t) if r.is_live()]
+            if live or sweep.state(t).get("status") == "running":
+                raise ValueError(f"{t.name} is running; ath stop {t.name} first")
+            targets.append((t.name, t))
+        else:
+            if t.is_live():
+                raise ValueError(f"{t.id} is running; ath stop {t.id} first")
+            targets.append((t.id, t.dir))
+    size = sum(f.stat().st_size for _, d in targets for f in pathlib.Path(d).rglob("*") if f.is_file())
+    for name, d in targets:
+        out.say(f"  {name}  ({tree.rel(d)})")
+    if not a.yes:
+        if out.as_json or not sys.stdin.isatty():
+            raise ValueError(f"would delete {len(targets)} ({disk.human(size)}); --yes deletes")
+        if input(f"delete {len(targets)}, {disk.human(size)}? [y/N] ").strip().lower() not in ("y", "yes"):
+            return out.done(EXIT_FAIL)
+    for _, d in targets:
+        if not str(pathlib.Path(d).resolve()).startswith(str(tree.results.resolve())):
+            raise ValueError(f"{d} is not under {tree.results}; refusing")
+        shutil.rmtree(d)
+    out.say(f"deleted {len(targets)}, {disk.human(size)} freed")
+    out.put("deleted", [n for n, _ in targets])
+    return out.done()
+
+
+def cmd_note(tree, a, out):
+    """A line of your own on a run: why it exists, what it showed. Kept in run.json."""
+    from . import registry, runs
+    run = registry.resolve(tree, a.ref)
+    spec = run.spec()
+    if a.text:
+        text = " ".join(a.text)
+        spec["note"] = text if not a.append or not spec.get("note") else f"{spec['note']}\n{text}"
+        runs._write_json(run.dir / "run.json", spec)
+        out.say(f"{run.id}: noted")
+    elif a.clear:
+        spec.pop("note", None)
+        runs._write_json(run.dir / "run.json", spec)
+        out.say(f"{run.id}: note removed")
+    else:
+        out.say(spec.get("note") or "(no note)")
+    out.put("note", spec.get("note"))
+    return out.done()
+
+
+def cmd_jobs(tree, a, out):
+    """Figure sets and movies being drawn, and the ones that just ended."""
+    from . import jobs
+    if a.action == "stop":
+        stopped = jobs.stop(tree, a.ref or "all")
+        for j in stopped:
+            out.say(f"stopping {j['id']}  ({j['title']}, {j.get('run') or '-'})")
+        if not stopped:
+            out.say("nothing to stop")
+        out.put("stopped", [j["id"] for j in stopped])
+        return out.done()
+    recs = jobs.entries(tree, everything=a.all)
+    out.put("jobs", recs)
+    rows = [[j["id"], j["status"], j["title"], j.get("run") or "-",
+             f"{j['done']}/{j['total'] or '?'} {j['unit']}", j.get("detail") or ""] for j in recs]
+    out.table(rows, ["job", "status", "what", "run", "progress", "now"]) if rows else out.say("no jobs")
+    return out.done()
+
+
+def cmd_presets(tree, a, out):
+    from .vis import cli as vcli
+    return vcli.presets_cmd(tree, a, out)
 
 
 def cmd_sweep(tree, a, out):
@@ -616,6 +740,9 @@ def cmd_doctor(tree, a, out):
         add(True if want in have else None, "VS Code extension",
             f"{want} installed" if want in have else
             f"{'has ' + have[-1] if have else 'not installed'}: tools/vscode-ath/install")
+    from .problem import default_inputs
+    for name, state, detail in default_inputs(tree):
+        add(True if state == "current" else None, f"input {name}", f"{state}: {detail}")
     add(True, "active runs", f"{runs.active_count(tree)} of {tree.config['slots']} slots")
     out.table(rows, ["", "check", "detail"])
     out.put("checks", rows)
@@ -735,6 +862,9 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--dry-run", "-n", action="store_true", help="checks and estimate only")
     p.add_argument("--wait", "-w", action="store_true", help="stay attached until it ends")
     p.add_argument("--force", action="store_true", help="run despite failed checks")
+    p.add_argument("--figures", "-F", help="what to draw when it ends: a preset (ath presets), a list of "
+                                           "kinds (history,map), or none; default: your default preset")
+    p.add_argument("--style", help="screen | paper | talk | a saved style")
     p = add("sweep", cmd_sweep, "start a campaign from a plan.toml")
     p.add_argument("plan")
     p.add_argument("--dry-run", "-n", action="store_true", help="table of runs, cost and checks only")
@@ -773,6 +903,24 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("ref")
     p.add_argument("set", nargs="*", metavar="key=value", help="changes on top")
     p.add_argument("--tag", "-t")
+    p.add_argument("--exact", action="store_true", help="the old binary and input, unchanged (no rebuild)")
+    p.add_argument("--figures", "-F", help="what to draw when it ends (default: what the old run drew)")
+    p.add_argument("--style")
+    p = add("rm", cmd_rm, "delete runs or sweeps (asks first; --yes does not)")
+    p.add_argument("refs", nargs="+")
+    p.add_argument("--yes", "-y", action="store_true")
+    p = add("note", cmd_note, "read or write a note on a run")
+    p.add_argument("ref")
+    p.add_argument("text", nargs="*")
+    p.add_argument("--append", "-a", action="store_true", help="add a line instead of replacing")
+    p.add_argument("--clear", action="store_true")
+    p = add("jobs", cmd_jobs, "figure sets and movies being drawn; ath jobs stop <id|all>")
+    p.add_argument("action", nargs="?", choices=["list", "stop"], default="list")
+    p.add_argument("ref", nargs="?")
+    p.add_argument("--all", "-a", action="store_true", help="include those that ended more than an hour ago")
+    p = add("presets", cmd_presets, "figure styles and presets: list, style, preset, default, rm, path")
+    from .vis.cli import add_presets_arguments as _presets_args
+    _presets_args(p)
     p = add("prune", cmd_prune, "free disk: drop snapshots of finished runs, keep what matters")
     p.add_argument("ref")
     p.add_argument("--keep", type=int, default=3, help="snapshots to keep, evenly spaced")
@@ -845,6 +993,8 @@ def main(argv=None) -> int:
             a.set = [*(a.set or []), *kv]
         elif hasattr(a, "filters"):
             a.filters = [*(a.filters or []), *kv]
+        elif hasattr(a, "args"):
+            a.args = [*(a.args or []), *kv]
         else:
             ap.error(f"unrecognized arguments: {' '.join(kv)}")
     if not getattr(a, "fn", None):

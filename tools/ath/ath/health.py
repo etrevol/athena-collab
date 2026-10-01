@@ -98,7 +98,7 @@ def check(tree, run) -> dict:
         drift = float(h[col][-1] / h[col][0] - 1.0)
         warn, fail = expect.get("mass_drift_warn"), expect.get("mass_drift_fail")
         if warn is None:
-            rows.append(_row("info", f"{col} change", drift, "not conserved here (viscous or open)"))
+            rows.append(_row("info", f"{col} change", drift, "no drift threshold for this run (viscous, seeded or open)"))
         else:
             s = "FAIL" if abs(drift) > fail else ("warn" if abs(drift) > warn else "ok")
             rows.append(_row(s, f"{col} drift", drift, f"|dm/m0| {abs(drift):.2e}; warn above "

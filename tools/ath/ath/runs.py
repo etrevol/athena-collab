@@ -15,10 +15,12 @@ session that started it; the analysis after it is part of the run, not a later c
 from __future__ import annotations
 
 import datetime
+import hashlib
 import json
 import os
 import pathlib
 import re
+import shutil
 import signal
 import socket
 import subprocess
@@ -123,18 +125,7 @@ def prepare(tree: Tree, problem_name: str, overrides: dict, tag: str = "", varia
         raise RunError(f"refusing to run {pr.label}:\n{lines}\n(--force runs it anyway)")
     record = build_mod.build(tree, pr.pgen_name, pr.configure_line(params), log=log)
 
-    stamp = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
-    if parent is None:
-        parent = tree.runs_dir
-        run_id = "-".join(x for x in (stamp, pr.name, variant, slug(tag)) if x)
-    else:
-        run_id = slug(name or tag or stamp)
-    rdir = parent / run_id
-    k = 1
-    while rdir.exists():
-        k += 1
-        rdir = parent / f"{run_id}-{k}"
-    (rdir / "data").mkdir(parents=True)
+    rdir = new_dir(tree, pr.name, variant, tag, parent, name)
     inp.write(rdir / "athinput")
     tu = pr.time_unit(params, derived)
     spec = {
@@ -151,12 +142,73 @@ def prepare(tree: Tree, problem_name: str, overrides: dict, tag: str = "", varia
         "estimate": pr.cost(params, derived),
         "checks": checks,
         "build": record,
+        "source": snapshot(tree, pr, rdir),
         "created": now(),
         "host": socket.gethostname(),
         **(extra or {}),
     }
     _write_json(rdir / "run.json", spec)
     Run(rdir).set_status(status="queued", created=spec["created"])
+    return Run(rdir)
+
+
+def new_dir(tree: Tree, problem: str, variant=None, tag: str = "", parent=None, name=None) -> pathlib.Path:
+    stamp = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
+    if parent is None:
+        parent = tree.runs_dir
+        run_id = "-".join(x for x in (stamp, problem, variant, slug(tag)) if x)
+    else:
+        run_id = slug(name or tag or stamp)
+    rdir = parent / run_id
+    k = 1
+    while rdir.exists():
+        k += 1
+        rdir = parent / f"{run_id}-{k}"
+    (rdir / "data").mkdir(parents=True)
+    return rdir
+
+
+def snapshot(tree: Tree, pr: Problem, rdir: pathlib.Path) -> dict:
+    """What the run was made from, kept beside it: the generator, the problem plugin, and the
+    changes to src/ that git does not have. A dirty build stays readable and rebuildable."""
+    dest = rdir / "source"
+    (dest / "problem").mkdir(parents=True)
+    shutil.copy2(pr.pgen_path, dest / pr.pgen_path.name)
+    h = hashlib.sha1()
+    for f in sorted(pr.dir.iterdir()):
+        if f.is_file() and f.suffix in (".toml", ".py", ".template"):
+            shutil.copy2(f, dest / "problem" / f.name)
+            h.update(f.name.encode())
+            h.update(f.read_bytes())
+
+    def git(*args):
+        return subprocess.run(["git", "-C", str(tree.root), *args], capture_output=True, text=True).stdout
+    diff = git("diff", "HEAD", "--", "src")
+    untracked = [x for x in git("ls-files", "--others", "--exclude-standard", "--", "src").splitlines() if x]
+    if diff:
+        (dest / "uncommitted.diff").write_text(diff)
+    return {"commit": git("rev-parse", "HEAD").strip(), "pgen": pr.pgen_path.name,
+            "pgen_sha1": hashlib.sha1(pr.pgen_path.read_bytes()).hexdigest(),
+            "problem_sha1": h.hexdigest(), "uncommitted": bool(diff), "untracked": untracked}
+
+
+def prepare_exact(tree: Tree, old: Run, tag: str = "") -> Run:
+    """A new run with the old one's binary and input, byte for byte."""
+    spec = old.spec()
+    binary = pathlib.Path(spec["build"]["binary"])
+    if not binary.is_file():
+        raise RunError(f"the binary of {old.id} is gone ({binary}); `ath rerun` without --exact builds "
+                       f"from the current sources, and {old.id}/source/ holds what it was built from")
+    rdir = new_dir(tree, spec["problem"], spec.get("variant"), tag or f"exact-{old.id[:15]}")
+    shutil.copy2(old.dir / "athinput", rdir / "athinput")
+    if (old.dir / "source").is_dir():
+        shutil.copytree(old.dir / "source", rdir / "source")
+    new = {**spec, "id": rdir.name, "created": now(), "host": socket.gethostname(), "rerun_of": old.id,
+           "exact": True}
+    for k in ("sweep", "name", "verify", "group", "note"):
+        new.pop(k, None)
+    _write_json(rdir / "run.json", new)
+    Run(rdir).set_status(status="queued", created=new["created"])
     return Run(rdir)
 
 

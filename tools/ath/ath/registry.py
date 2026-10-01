@@ -148,6 +148,9 @@ def resolve(tree, ref: str) -> Run:
     if exact:
         return exact[-1].run
     hits = [e for e in candidates if ref in str(e.path)]
+    if len(hits) > 1:                                         # a whole tag beats a part of one
+        tagged = [e for e in hits if e.id.endswith("-" + ref)]
+        hits = tagged if len(tagged) == 1 else hits
     if len(hits) == 1:
         return hits[0].run
     if not hits:
