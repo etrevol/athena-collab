@@ -152,8 +152,10 @@ class Frame:
                 return 0.5 * b2
             if self.mesh.relativity:
                 raise KeyError("beta here is the Newtonian p / (B^2/2); in a relativistic run use b^2 from the generator")
+            # beta only where |B| is above 1e-3 of its peak: below, p / pmag measures no field
             pm = 0.5 * b2
-            return np.where(pm > 0, f["press"] / np.where(pm > 0, pm, 1.0), np.nan)   # no field: no beta
+            real = pm > 1e-6 * np.nanmax(pm) if np.nanmax(pm) > 0 else np.zeros_like(pm, bool)
+            return np.where(real, f["press"] / np.where(real, pm, 1.0), np.nan)
         if name in ("l", "omega"):
             r = self._grid(0)
             if geo == "cylindrical":

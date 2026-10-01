@@ -63,7 +63,8 @@ class Opts:
     bg: str = "dark"               # cube: dark | light
 
 
-POSITIVE = {"rho", "press", "T", "entropy", "cs", "mach", "speed", "W", "B", "pmag", "beta"}
+# drawn in log when they span decades; |B| and pmag are zero outside the field, so linear
+POSITIVE = {"rho", "press", "T", "entropy", "cs", "mach", "speed", "W", "beta"}
 
 
 # -- helpers -----------------------------------------------------------------------------
