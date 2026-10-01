@@ -54,9 +54,16 @@ class Opts:
     title: str | None = None
     palette: str | None = None
     fixed: dict = field(default_factory=dict)   # field -> (vmin, vmax), for movies
+    mode: str = "auto"             # cube: auto | threshold | mip | surface
+    level: float | None = None     # cube: threshold / surface level on the colour scale, 0..1
+    opacity: float = 1.0           # cube
+    view: str | None = None        # cube: "azimuth,elevation" in degrees
+    res: int = 420                 # cube: image size in pixels
+    spin: float = 0.0              # cube movie: degrees the camera turns per frame
+    bg: str = "dark"               # cube: dark | light
 
 
-POSITIVE = {"rho", "press", "T", "entropy", "cs", "mach", "speed"}
+POSITIVE = {"rho", "press", "T", "entropy", "cs", "mach", "speed", "W", "B", "pmag", "beta"}
 
 
 # -- helpers -----------------------------------------------------------------------------
@@ -84,8 +91,8 @@ def _info_box(fig, view, opts):
 
 def _azimuthal_axis(frame, axes):
     """Which axis of a plane array is azimuthal (0 = rows), or None."""
-    c = frame.mesh.coord
-    if (c == "cylindrical" and axes == (0, 1)) or (c == "spherical_polar" and axes == (0, 2)):
+    g = frame.mesh.geometry
+    if (g == "cylindrical" and axes == (0, 1)) or (g == "spherical" and axes == (0, 2)):
         return 0
     return None
 
@@ -168,7 +175,7 @@ def _decorate_plane(ax, frame, axes, labels, opts):
     if geometric:
         ax.set_aspect("equal")
         ax.grid(False)
-        disk = frame.mesh.coord in ("cylindrical", "spherical_polar") and labels == ("x", "y")
+        disk = frame.mesh.geometry in ("cylindrical", "spherical") and labels == ("x", "y")
         if disk:                                               # rings every so often
             rmax = frame.mesh.bounds[axes[0]][1]
             for rr in _nice_rings(frame.mesh.bounds[axes[0]][0], rmax):
@@ -212,12 +219,12 @@ def _plane_vectors(frame, axes, opts):
     elif opts.vec_comp == "azimuthal":
         ua = np.zeros_like(ua)
     A, B = np.meshgrid(frame.x[axes[0]], frame.x[axes[1]])
-    c = frame.mesh.coord
-    if (c == "cylindrical" and axes == (0, 1)) or (c == "spherical_polar" and axes == (0, 2)):
+    g = frame.mesh.geometry
+    if (g == "cylindrical" and axes == (0, 1)) or (g == "spherical" and axes == (0, 2)):
         X, Y = A * np.cos(B), A * np.sin(B)
         U = ua * np.cos(B) - ub * np.sin(B)
         V = ua * np.sin(B) + ub * np.cos(B)
-    elif c == "spherical_polar" and axes == (0, 1):
+    elif g == "spherical" and axes == (0, 1):
         X, Y = A * np.sin(B), A * np.cos(B)
         U = ua * np.sin(B) + ub * np.cos(B)
         V = ua * np.cos(B) - ub * np.sin(B)
@@ -559,11 +566,80 @@ def diagnostics_figure(view, opts: Opts):
     return fig
 
 
+# -- cube -----------------------------------------------------------------------------------
+
+_VOLUMES: dict = {}
+
+
+def _view_angles(opts, turn=0.0):
+    az, el = (35.0, 25.0) if not opts.view else (float(v) for v in opts.view.split(","))
+    return (az + turn, el)
+
+
+def cube_figure(view, k: int, opts: Opts, turn: float = 0.0):
+    """A 3D frame as a volume in a box: athena-desktop's cube, still."""
+    from . import volume as V
+    frame = view.frame(k)
+    name = (opts.fields or ["rho"])[0]
+    v = frame.get(name)
+    signed = bool(np.nanmin(v) < 0 < np.nanmax(v))
+    lims = _limits(v, name, opts, signed)
+    nrm = _norm_for(v, name, opts, signed, lims)
+    log = isinstance(nrm, LogNorm)
+    lo, hi = (nrm.vmin, nrm.vmax)
+    cm = P.cmap(name, opts.cmap, signed)
+    key = (view.run.dir, frame.time, name, lo, hi, log, opts.unwrap, opts.r)
+    vol = _VOLUMES.get(key)
+    if vol is None:
+        vol = V.Volume(frame, v, lo, hi, log, unwrap=opts.unwrap, crop=opts.r)
+        _VOLUMES.clear()                     # one volume kept: a turntable reuses it
+        _VOLUMES[key] = vol
+    ang = _view_angles(opts, turn)
+    bg = V.BG_DARK if opts.bg == "dark" else V.BG_LIGHT
+    img, R, tf = V.render(vol, cm, opts.mode, opts.level, opts.opacity, ang, opts.res, background=bg)
+    fig, ax = plt.subplots(figsize=(7.6, 6.6))
+    fig.patch.set_facecolor(bg if opts.bg == "dark" else style.SURFACE)
+    ink = "#c9ccd1" if opts.bg == "dark" else style.INK2
+    ax.imshow(img, extent=(-R, R, -R, R), interpolation="bilinear")
+    edges = V.box_edges(vol, ang)
+    for p0, p1, depth, _, _, _ in edges:
+        ax.plot([p0[0], p1[0]], [p0[1], p1[1]], color=ink, lw=0.8,
+                alpha=0.8 if depth >= -1e-9 else 0.35, ls="-" if depth >= -1e-9 else (0, (3, 3)))
+    for a in range(3):
+        cand = [e for e in edges if e[3] == a]
+        e = min(cand, key=lambda e: (e[0][1] + e[1][1]) if a < 2 else (e[0][0] + e[1][0]))
+        mx, my = (e[0][0] + e[1][0]) / 2, (e[0][1] + e[1][1]) / 2
+        push = 0.05 * R
+        mx, my = (mx, my - push) if a < 2 else (mx - push, my)
+        lo_w, hi_w = vol.lo_w[a], vol.hi_w[a]
+        ax.text(mx, my, f"{vol.labels[a]}  {lo_w:.3g} .. {hi_w:.3g}", color=ink, fontsize=8,
+                ha="center" if a < 2 else "right", va="top" if a < 2 else "center", family="monospace",
+                rotation=0 if a < 2 else 90, rotation_mode="anchor")
+    ax.set_xlim(-R * 1.08, R * 1.08)
+    ax.set_ylim(-R * 1.08, R * 1.08)
+    ax.set_aspect("equal")
+    ax.set_axis_off()
+    from matplotlib.cm import ScalarMappable
+    cb = fig.colorbar(ScalarMappable(norm=nrm, cmap=cm), ax=ax, shrink=0.75, pad=0.02)
+    cb.set_label(D.LABELS.get(name, name) + (" (log)" if log else ""), color=ink)
+    cb.ax.tick_params(colors=ink)
+    cb.outline.set_edgecolor(ink)
+    what = f"{name}, {opts.mode}" + (", revolved" if vol.revolve else "") + (", unwrapped" if opts.unwrap else "")
+    ax.set_title(_title(view, frame, opts, what), loc="left", color=ink, fontsize=10)
+    if opts.info != "none":
+        text = view.info(opts.info)
+        if text:
+            fig.text(0.99, 0.01, text, ha="right", va="bottom", fontsize=7, color=ink, family="monospace")
+    fig.tight_layout()
+    return fig
+
+
 # -- modes ----------------------------------------------------------------------------------
 
 def modes_figure(view, opts: Opts, mmax: int = 4):
-    if view.mesh.coord not in ("cylindrical", "spherical_polar") or view.mesh.bounds[1][2] < 8:
-        raise ValueError("azimuthal modes need a resolved azimuth")
+    # the mode analysis takes x2 as the azimuth: cylindrical (r, phi) only
+    if view.mesh.geometry != "cylindrical" or view.mesh.bounds[1][2] < 8:
+        raise ValueError("azimuthal modes need a cylindrical (r, phi) run with a resolved azimuth")
     md = view.rd.modes(mmax=mmax)
     colours = P.lines(mmax, opts.palette)
     fig, ax = plt.subplots(figsize=(7.8, 3.8))
@@ -589,13 +665,14 @@ def modes_figure(view, opts: Opts, mmax: int = 4):
     return fig
 
 
-# -- forces (output 2) ------------------------------------------------------------------------
+# -- forces (the uov output) ------------------------------------------------------------------
 
 def forces_figure(view, opts: Opts):
-    if not view.index(2):
-        raise ValueError("no output-2 (uov) snapshots; run with uov_frames > 0")
-    ks = view.pick(opts.frames, out=2)
-    f = view.frame(ks[-1], out=2)
+    o = view.out_with("f_grav")
+    if o is None:
+        raise ValueError("no uov snapshots with f_grav; run with uov_frames > 0")
+    ks = view.pick(opts.frames, out=o)
+    f = view.frame(ks[-1], out=o)
     names = opts.fields or list(f.fields)
     fig, ax = plt.subplots(figsize=(7.8, 4.2))
     colours = P.lines(len(names), opts.palette)
@@ -611,7 +688,7 @@ def forces_figure(view, opts: Opts):
     if opts.r:
         ax.set_xlim(*opts.r)
     ax.legend(loc="best", ncol=2)
-    ax.set_title(_title(view, f, opts, "output 2"), loc="left")
+    ax.set_title(_title(view, f, opts, "radial forces"), loc="left")
     fig.tight_layout()
     return fig
 

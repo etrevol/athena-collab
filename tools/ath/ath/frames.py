@@ -13,23 +13,47 @@ from collections import defaultdict
 
 import numpy as np
 
-_TAB = re.compile(r"^(?P<base>.+?)(?:\.block(?P<block>\d+))?\.out(?P<out>\d+)\.(?P<idx>\d+)\.tab$")
-_ATHDF = re.compile(r"^(?P<base>.+?)\.out(?P<out>\d+)\.(?P<idx>\d+)\.athdf$")
+# <base>[.block<n>].<id>.<index>.<ext>; the id is out<N> unless the output block names one
+_SNAP = re.compile(r"^(?P<base>.+?)(?:\.block(?P<block>\d+))?\.(?P<out>[A-Za-z]\w*)\.(?P<idx>\d+)"
+                   r"\.(?P<ext>tab|vtk|athdf)$")
+SNAPSHOT = _SNAP
 
 
-def index(data_dir, out: int = 1) -> list[tuple[int, list[pathlib.Path]]]:
-    """[(frame index, [files])] for one output block, in order."""
+def _oid(out) -> str:
+    return f"out{out}" if isinstance(out, int) else str(out)
+
+
+def index(data_dir, out=1) -> list[tuple[int, list[pathlib.Path]]]:
+    """[(frame index, [files])] for one output (its number or its id), in order."""
     frames = defaultdict(list)
+    want = _oid(out)
     for p in pathlib.Path(data_dir).iterdir():
-        m = _TAB.match(p.name) or _ATHDF.match(p.name)
-        if m and int(m.group("out")) == out:
+        m = _SNAP.match(p.name)
+        if m and m.group("out") == want:
             frames[int(m.group("idx"))].append(p)
     return [(k, sorted(v)) for k, v in sorted(frames.items())]
+
+
+def outputs(data_dir) -> list:
+    """The outputs that have snapshots: out<N> as N, in order, then named ids."""
+    found = set()
+    for p in pathlib.Path(data_dir).iterdir():
+        m = _SNAP.match(p.name)
+        if m:
+            o = m.group("out")
+            found.add(int(o[3:]) if re.fullmatch(r"out\d+", o) else o)
+    return sorted(found, key=lambda o: (0, o, "") if isinstance(o, int) else (1, 0, o))
 
 
 def read(files: list[pathlib.Path]) -> dict:
     if files[0].suffix == ".athdf":
         return _read_athdf(files[0])
+    if files[0].suffix == ".vtk":
+        from .vis import data as vd
+        f = vd._read_vtk(files, vd.Mesh("cartesian", [(0, 1, 1, 1.0)] * 3))
+        out = {"time": f.time, "cycle": f.cycle, "x1v": f.x[0], "x2v": f.x[1]}
+        out.update({k: v[0] for k, v in f.fields.items()})
+        return out
     return _read_tab(files)
 
 

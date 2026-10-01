@@ -11,7 +11,7 @@ STANDARD = ("history", "diagnostics", "profiles", "map", "deviation", "modes", "
 def _save(fig, path, dpi=150):
     import matplotlib.pyplot as plt
     path.parent.mkdir(exist_ok=True)
-    fig.savefig(path, dpi=dpi)
+    fig.savefig(path, dpi=dpi, facecolor=fig.get_facecolor())
     plt.close(fig)
     return path
 

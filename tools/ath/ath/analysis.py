@@ -17,8 +17,9 @@ from .athinput import AthInput
 class RunData:
     def __init__(self, run):
         self.run = run
-        self.spec = run.spec() if (run.dir / "run.json").is_file() else {}
-        self.inp = AthInput.read(run.dir / "athinput").as_dict() if (run.dir / "athinput").is_file() else {}
+        self.spec = run.spec() if (run.dir / "run.json").is_file() or hasattr(run, "input_path") else {}
+        path = getattr(run, "input_path", None) or run.dir / "athinput"
+        self.inp = AthInput.read(path).as_dict() if path.is_file() else {}
         self.unit = self.spec.get("time_unit") or 1.0
         self.unit_label = "orbits" if self.spec.get("time_unit_name", "orbit") == "orbit" else "t"
         mesh = self.inp.get("mesh", {})
