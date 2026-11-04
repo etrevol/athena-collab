@@ -1,6 +1,6 @@
 //========================================================================================
 // Papaloizou-Pringle torus with alpha-viscosity. Cylindrical (r, phi), 2.5D.
-// Well-balanced variant of acc_disk_visc.cpp; identical to it with wb_mode = off.
+// Well-balanced variant of acc_disk_visc.cpp; bitwise identical to it with wb_mode = off.
 //========================================================================================
 
 // C++ headers
@@ -58,18 +58,33 @@ namespace {
   Real cs2_atm;      // Ambient p/rho
   Real p_atm;        // Ambient pressure
   Real visc_rho_cut; // Density below which alpha-viscosity is smoothly switched off
-  int wb_mode;       // 0 = off, 1 = measure the residual, 2 = read it from wb_file
-  std::string wb_file;
-  int wb_recon;      // x1 faces: 0 = Rec(w), 1 = Rec(w_eq) + Rec(w - w_eq),
-                     // 2 = w_eq at the face + Rec(w - w_eq)
-  Real pert_vr;      // Bump on the initial v_r, in units of the local c_s
-  Real pert_r0;
-  Real pert_w;
-  int pert_m;        // Azimuthal mode of the bump; 0 keeps it axisymmetric
+  int wb_mode;       // Residual: 0 = off, 1 = measure, 2 = read from wb_file
+  std::string wb_file;  // Basename of the residual file, one per MeshBlock
+  int wb_recon;      // x1 face states, dw = w - w_eq: 0 = Rec(w),
+                     // 1 = Rec(w_eq) + Rec(dw), 2 = w_eq(r_face) + Rec(dw)
+  Real pert_vr;      // Initial v_r bump [local c_s]
+  Real pert_r0;      // Bump centre
+  Real pert_w;       // Bump width
+  int pert_m;        // Azimuthal mode of the bump (0 = axisymmetric)
+
+  // Which analytic equilibrium the generator builds and well-balances against
+  const int EQ_TORUS = 0;      // Papaloizou-Pringle torus, l = const, with a free surface
+  const int EQ_KEPLERIAN = 1;  // power-law disk, rho ~ r^dslope and p/rho ~ r^pslope
+  int eq_profile;
 
   // Derived torus normalisation
   Real f_center;     // f at the density maximum = 0.5 - C'
   Real p_norm;       // beta / (r_center*(n+1)*f_center^n), so that p_d = p_norm*f^(n+1)
+
+  // Keplerian disk. With kep_dslope + kep_pslope = 0 the pressure is uniform, the
+  // pressure-gradient force is exactly zero and v_phi is exactly Keplerian: the
+  // equilibrium is then gravity against the centrifugal term and nothing else.
+  Real kep_rho0;     // disk density at kep_r0
+  Real kep_r0;       // reference radius of both power laws
+  Real kep_dslope;   // rho = kep_rho0 * (r/kep_r0)^kep_dslope
+  Real kep_pslope;   // p/rho = kep_t0 * (r/kep_r0)^kep_pslope
+  Real kep_hr;       // c_s/v_K at kep_r0, the scale height that fixes kep_t0
+  Real kep_t0;       // (p/rho) at kep_r0, derived from kep_hr
 
   // Physical Scaling Factors (for history output)
   Real r_g;          // Schwarzschild radius 2GM/c^2 [cm]
@@ -97,18 +112,14 @@ void OuterX1OutflowBC(MeshBlock *pmb, Coordinates *pco, AthenaArray<Real> &prim,
                    FaceField &b, Real time, Real dt,
                    int il, int iu, int jl, int ju, int kl, int ku, int ngh);
 
-// vl2 gives its predictor half the mesh timestep; that tells the two stages apart.
+// vl2 stage index: the predictor runs with half the mesh timestep.
 int WbStage(MeshBlock *pmb, Real dt) {
   return (dt < 0.75 * pmb->pmy_mesh->dt) ? 0 : 1;
 }
 
-// x1 flux with the limiter acting on w - w_eq, minus the flux the core took from w itself
-// (its x1 flux less the viscous part it added). Zero at the equilibrium, so the measured
-// residual still applies. Limiting w lets a perturbation switch the limiter at the torus
-// surface, where w_eq jumps by an order of magnitude between two cells and the ambient
-// side has zero slope; that feeds a growing mode of the balanced state. With the exact
-// face values (wb_recon = 2) the equilibrium also poses no jump to the Riemann solver.
-// A face state the deviation makes unphysical falls back to the core's.
+// Deviation-method x1 flux minus the core's inviscid x1 flux, for one row of cells.
+// Faces carry the equilibrium plus the limited deviation, so the difference vanishes at
+// the equilibrium. A face the deviation makes unphysical keeps the core's state.
 void DeviationFluxDifference(MeshBlock *pmb, int k, int j, const AthenaArray<Real> &w,
                              bool donor, AthenaArray<Real> &dflx) {
   static AthenaArray<Real> dw, fd, wl, wr, wle, wre, dxw;
@@ -196,22 +207,31 @@ Real DiskFunctionDeriv(Real r) {
   return -r_center / (r * r) + r_center * r_center / (r * r * r);
 }
 
-// Torus density; zero outside the surface f <= 0.
+// Disk density above the ambient medium. The torus vanishes outside its surface; the
+// Keplerian power law has no edge.
 Real DiskDensity(Real r) {
+  if (eq_profile == EQ_KEPLERIAN) return kep_rho0 * std::pow(r / kep_r0, kep_dslope);
   Real f = DiskFunction(r);
   if (f <= 0.0) return 0.0;
   return std::pow(f / f_center, n_poly);
 }
 
-// Torus pressure; zero outside the surface.
+// Disk pressure above the ambient medium; zero outside the torus surface.
 Real DiskPressure(Real r) {
+  if (eq_profile == EQ_KEPLERIAN)
+    return kep_rho0 * kep_t0 * std::pow(r / kep_r0, kep_dslope + kep_pslope);
   Real f = DiskFunction(r);
   if (f <= 0.0) return 0.0;
   return p_norm * std::pow(f, n_poly + 1.0);
 }
 
-// dp_torus/dr; zero outside the surface.
+// dp_disk/dr; zero outside the torus surface, and exactly zero for a uniform pressure.
 Real DiskPressureDeriv(Real r) {
+  if (eq_profile == EQ_KEPLERIAN) {
+    Real q = kep_dslope + kep_pslope;
+    if (q == 0.0) return 0.0;      // uniform p: the force vanishes, v_phi is Keplerian
+    return kep_rho0 * kep_t0 * q * std::pow(r / kep_r0, q - 1.0) / kep_r0;
+  }
   Real f = DiskFunction(r);
   if (f <= 0.0) return 0.0;
   return p_norm * (n_poly + 1.0) * std::pow(f, n_poly) * DiskFunctionDeriv(r);
@@ -225,8 +245,24 @@ Real EquilibriumVphi2(Real r) {
 }
 
 void Mesh::InitUserMeshData(ParameterInput *pin) {
-  C_prime    = pin->GetReal("problem", "C_prime");
-  r_center   = pin->GetReal("problem", "r_center");
+  std::string prof = pin->GetOrAddString("problem", "eq_profile", "torus");
+  if (prof == "torus") {
+    eq_profile = EQ_TORUS;
+  } else if (prof == "keplerian") {
+    eq_profile = EQ_KEPLERIAN;
+  } else {
+    std::stringstream msg;
+    msg << "### FATAL ERROR in acc_disk_visc_wb.cpp" << std::endl
+        << "Unknown <problem>/eq_profile = '" << prof << "'." << std::endl
+        << "Expected one of: torus, keplerian." << std::endl;
+    ATHENA_ERROR(msg);
+  }
+
+  // The torus parameters keep their defaults for a Keplerian run, which does not use
+  // them; C_prime is still validated below, because f_center and p_norm are formed
+  // unconditionally.
+  C_prime    = pin->GetOrAddReal("problem", "C_prime", 0.2);
+  r_center   = pin->GetOrAddReal("problem", "r_center", 1.0);
   nu_iso     = pin->GetOrAddReal("problem", "nu_iso", 0.0);
   alpha_visc = pin->GetOrAddReal("problem", "alpha", 0.0);
   gamma_gas  = pin->GetReal("hydro", "gamma");
@@ -274,19 +310,30 @@ void Mesh::InitUserMeshData(ParameterInput *pin) {
   f_center = 0.5 - C_prime;
   p_norm   = beta_param / (r_center * (n_poly + 1.0) * std::pow(f_center, n_poly));
 
-  // Ambient medium: balanced background, above the floors
+  // Keplerian disk: both power laws, and the scale height that fixes the normalisation
+  // of p/rho. H/r = c_s/v_K at kep_r0, so (p/rho)_0 = (H/r)^2 * beta / (gamma * r_0).
+  kep_rho0   = pin->GetOrAddReal("problem", "kep_rho0", 1.0);
+  kep_r0     = pin->GetOrAddReal("problem", "kep_r0", 1.0);
+  kep_dslope = pin->GetOrAddReal("problem", "kep_dslope", -2.0);
+  kep_pslope = pin->GetOrAddReal("problem", "kep_pslope", 2.0);
+  kep_hr     = pin->GetOrAddReal("problem", "kep_hr", 0.05);
+  kep_t0     = kep_hr * kep_hr * beta_param / (gamma_gas * kep_r0);
+
+  // Ambient medium: balanced background, above the floors. A constant added to the
+  // pressure leaves a uniform-pressure disk uniform, so the Keplerian equilibrium is
+  // exact with the ambient medium included.
   rho_atm = pin->GetOrAddReal("problem", "rho_atm", 1.0e-6);
   Real t_atm_frac = pin->GetOrAddReal("problem", "t_atm_frac", 1.0);
-  cs2_atm = t_atm_frac * beta_param * f_center / (r_center * (n_poly + 1.0));
+  cs2_atm = (eq_profile == EQ_KEPLERIAN)
+            ? t_atm_frac * kep_t0
+            : t_atm_frac * beta_param * f_center / (r_center * (n_poly + 1.0));
   p_atm   = rho_atm * cs2_atm;
 
   // Viscosity tapers to zero in the ambient, so the boundaries carry no torque
   visc_rho_cut = pin->GetOrAddReal("problem", "visc_rho_cut", 10.0 * rho_atm);
 
-  // The pressure flux comes from reconstructed face states, the centrifugal and gravity
-  // terms from cell centres; they cancel only to truncation order, and the remainder is
-  // a steady force. 'measure' takes that rate from the scheme itself on each stage's
-  // first visit and subtracts it ever after; 'file' reads a rate measured beforehand.
+  // Well-balancing: the scheme's residual on the equilibrium is subtracted every stage;
+  // 'measure' takes it on each stage's first visit, 'file' reads it back.
   std::string wb = pin->GetOrAddString("problem", "wb_mode", "off");
   wb_file = pin->GetOrAddString("problem", "wb_file", "wb_residual");
   if (wb == "off") {
@@ -318,7 +365,7 @@ void Mesh::InitUserMeshData(ParameterInput *pin) {
     ATHENA_ERROR(msg);
   }
 
-  // In v_r, so density and pressure stay exactly the equilibrium ones
+  // Perturbation of v_r only; density and pressure stay at equilibrium
   pert_vr = pin->GetOrAddReal("problem", "pert_vr", 0.0);
   pert_r0 = pin->GetOrAddReal("problem", "pert_r0", r_center);
   pert_w  = pin->GetOrAddReal("problem", "pert_w", 0.1);
@@ -349,8 +396,7 @@ void Mesh::InitUserMeshData(ParameterInput *pin) {
     ATHENA_ERROR(msg);
   }
 
-  // Measured on anything but the bare equilibrium, the rate would absorb real evolution
-  // - viscous spreading, the perturbation itself - and hold it frozen for good.
+  // A residual measured with viscosity or a perturbation would freeze them in place
   if (wb_mode == 1 && (alpha_visc > 0.0 || pert_vr != 0.0)) {
     std::stringstream msg;
     msg << "### FATAL ERROR in acc_disk_visc_wb.cpp" << std::endl
@@ -385,8 +431,9 @@ void Mesh::InitUserMeshData(ParameterInput *pin) {
     ATHENA_ERROR(msg);
   }
 
-  // The torus surface must lie inside the domain; on a boundary outflow drains the disk
-  if (Globals::my_rank == 0
+  // The torus surface must lie inside the domain; on a boundary outflow drains the disk.
+  // A power-law disk has no surface, and its boundaries are held at the equilibrium.
+  if (Globals::my_rank == 0 && eq_profile == EQ_TORUS
       && (mesh_size.x1min >= r_inner || mesh_size.x1max <= r_outer)) {
     std::cout << std::endl
               << "  *** WARNING: the radial domain does not enclose the torus." << std::endl
@@ -419,12 +466,27 @@ void Mesh::InitUserMeshData(ParameterInput *pin) {
     std::cout << "  Mdot scale:                     " << mdot_scale << " M_sun/yr" << std::endl;
     std::cout << "  --- Dimensionless Parameters ---" << std::endl;
     std::cout << "  Calculated Gravity (beta):      " << beta_param << std::endl;
-    std::cout << "  Disk Center Shift (r_center):   " << r_center << std::endl;
-    std::cout << "  Disk Width Parameter (C'):      " << C_prime << std::endl;
+    std::cout << "  Equilibrium (eq_profile):       "
+              << (eq_profile == EQ_KEPLERIAN ? "Keplerian power-law disk" : "PP torus")
+              << std::endl;
     std::cout << "  Adiabatic Index (gamma):        " << gamma_gas << std::endl;
     std::cout << "  Alpha Viscosity Parameter:      " << alpha_visc << std::endl;
-    std::cout << "  Inner Geometric Boundary:       " << r_inner << std::endl;
-    std::cout << "  Outer Geometric Boundary:       " << r_outer << std::endl;
+    if (eq_profile == EQ_KEPLERIAN) {
+      std::cout << "  rho slope (kep_dslope):         " << kep_dslope << std::endl;
+      std::cout << "  p/rho slope (kep_pslope):       " << kep_pslope << std::endl;
+      std::cout << "  p slope (sum):                  " << kep_dslope + kep_pslope;
+      if (kep_dslope + kep_pslope == 0.0)
+        std::cout << "  (uniform p, exactly Keplerian)";
+      std::cout << std::endl;
+      std::cout << "  Scale height at r_0 (kep_hr):   " << kep_hr << std::endl;
+      std::cout << "  (p/rho) at r_0 (kep_t0):        " << kep_t0 << std::endl;
+      std::cout << "  Density at r_0 (kep_rho0):      " << kep_rho0 << std::endl;
+    } else {
+      std::cout << "  Disk Center Shift (r_center):   " << r_center << std::endl;
+      std::cout << "  Disk Width Parameter (C'):      " << C_prime << std::endl;
+      std::cout << "  Inner Geometric Boundary:       " << r_inner << std::endl;
+      std::cout << "  Outer Geometric Boundary:       " << r_outer << std::endl;
+    }
     std::cout << "  --- Ambient Medium & Floors ---" << std::endl;
     std::cout << "  Ambient density (rho_atm):      " << rho_atm << std::endl;
     std::cout << "  Ambient pressure (p_atm):       " << p_atm << std::endl;
@@ -510,7 +572,7 @@ void NewtonianGravity(MeshBlock *pmb, const Real time, const Real dt,
   if (!dflx.IsAllocated()) dflx.NewAthenaArray(NHYDRO, pmb->ncells1 + 1);
 
   if (wb_mode == 1 && pmb->ruser_meshblock_data[2](2) == 0.0) {
-    // The first call starts from the equilibrium, ghost zones included
+    // Store the equilibrium from the first call, ghost zones included
     AthenaArray<Real> &weq = pmb->ruser_meshblock_data[3];
     for (int n=0; n<NHYDRO; ++n) {
       for (int k=0; k<pmb->ncells3; ++k) {
@@ -523,7 +585,7 @@ void NewtonianGravity(MeshBlock *pmb, const Real time, const Real dt,
     }
     pmb->ruser_meshblock_data[2](2) = 1.0;
   }
-  // The core's predictor is donor cell, where Rec(w_eq) + Rec(w - w_eq) = Rec(w)
+  // Donor cell gives Rec(w_eq) + Rec(dw) = Rec(w): only exact faces change the predictor
   bool donor = (WbStage(pmb, dt) == 0 || pmb->precon->xorder == 1);
   bool deviation = (wb_mode > 0 && (wb_recon == 2 || (wb_recon == 1 && !donor)));
 
@@ -542,8 +604,8 @@ void NewtonianGravity(MeshBlock *pmb, const Real time, const Real dt,
         // Total energy: work done by gravity on the numerical mass flux
         Real fm = x1flux(IDN,k,j,i), fp = x1flux(IDN,k,j,i+1);
         if (deviation) {
-          // The core already applied its own x1 flux; swap in the difference, with the
-          // phi-momentum part of the cylindrical source that is built from it
+          // Swap the core's x1 flux for the deviation flux: divergence, phi-momentum
+          // geometric term and gravity work
           Real am = pmb->pcoord->GetFace1Area(k,j,i);
           Real ap = pmb->pcoord->GetFace1Area(k,j,i+1);
           Real vol = pmb->pcoord->GetCellVolume(k,j,i);
@@ -560,8 +622,8 @@ void NewtonianGravity(MeshBlock *pmb, const Real time, const Real dt,
         if (wb_mode > 0) {
           AthenaArray<Real> &res = pmb->ruser_meshblock_data[WbStage(pmb, dt)];
           if (wb_mode == 1 && pmb->ruser_meshblock_data[2](WbStage(pmb, dt)) == 0.0) {
-            // This stage started from the initial equilibrium, so what the scheme has
-            // done to it so far is the imbalance.
+            // First visit of this stage starts from the equilibrium: the change is the
+            // residual
             Real d0  = prim(IDN,k,j,i);
             Real m10 = d0 * prim(IVX,k,j,i);
             Real m20 = d0 * prim(IVY,k,j,i);
@@ -600,6 +662,7 @@ void NewtonianGravity(MeshBlock *pmb, const Real time, const Real dt,
       }
     }
   }
+  // Write the residual once both stages are measured
   if (wb_mode == 1 && pmb->ruser_meshblock_data[2](WbStage(pmb, dt)) == 0.0) {
     pmb->ruser_meshblock_data[2](WbStage(pmb, dt)) = 1.0;
     if (pmb->ruser_meshblock_data[2](0) > 0.0 && pmb->ruser_meshblock_data[2](1) > 0.0) {
@@ -686,15 +749,13 @@ Real AccretionRate(MeshBlock *pmb, int iout) {
 
 void MeshBlock::InitUserMeshBlockData(ParameterInput *pin) {
   if (wb_mode > 0) {
-    // One rate per vl2 stage, since the predictor reconstructs with donor cell and the
-    // corrector with xorder; [3] is the equilibrium itself, in primitives; [2] flags
-    // which of the three is known.
+    // [0], [1]: residual per vl2 stage; [2]: flags for [0], [1], [3]; [3]: equilibrium
+    // primitives; [4]: analytic equilibrium on the x1 faces
     AllocateRealUserMeshBlockDataField(5);
     ruser_meshblock_data[0].NewAthenaArray(NHYDRO, ncells3, ncells2, ncells1);
     ruser_meshblock_data[1].NewAthenaArray(NHYDRO, ncells3, ncells2, ncells1);
     ruser_meshblock_data[2].NewAthenaArray(3);
     ruser_meshblock_data[3].NewAthenaArray(NHYDRO, ncells3, ncells2, ncells1);
-    // [4]: the analytic equilibrium on the x1 faces
     ruser_meshblock_data[4].NewAthenaArray(NHYDRO, ncells1 + 1);
     for (int i=0; i<=ncells1; ++i) {
       Real r = pcoord->x1f(i);
@@ -728,7 +789,7 @@ void MeshBlock::InitUserMeshBlockData(ParameterInput *pin) {
   SetUserOutputVariableName(1, "f_centr");
   SetUserOutputVariableName(2, "f_press");
   SetUserOutputVariableName(3, "f_sum");
-  SetUserOutputVariableName(4, "wb_dn");     // the corrector-stage rate, per variable
+  SetUserOutputVariableName(4, "wb_dn");     // Corrector-stage residual
   SetUserOutputVariableName(5, "wb_m1");
   SetUserOutputVariableName(6, "wb_en");
 }
@@ -786,14 +847,27 @@ void MeshBlock::UserWorkBeforeOutput(ParameterInput *pin) {
   }
 }
 
-// Inner radial boundary: zero-gradient rho and p, v_r <= 0 only, v_phi ~ r^(-1/2) so the
-// ghost zones stay balanced.
+// Inner radial boundary. For the torus the domain edge lies in the uniform ambient
+// medium, where a zero-gradient rho and p with v_phi ~ r^(-1/2) keeps the ghost zones
+// balanced and a diode admits only inflow. A power-law disk has no such edge, so its
+// ghost zones are held at the analytic equilibrium, as the stock disk.cpp does; anything
+// else drives a flow at the boundary and the measured imbalance would be that, not the
+// scheme's.
 void InnerX1OutflowBC(MeshBlock *pmb, Coordinates *pco, AthenaArray<Real> &prim,
                    FaceField &b, Real time, Real dt,
                    int il, int iu, int jl, int ju, int kl, int ku, int ngh) {
   for (int k=kl; k<=ku; ++k) {
     for (int j=jl; j<=ju; ++j) {
       for (int i=1; i<=ngh; ++i) {
+        if (eq_profile == EQ_KEPLERIAN) {
+          Real rg = pco->x1v(il-i);
+          prim(IDN,k,j,il-i) = DiskDensity(rg) + rho_atm;
+          prim(IVX,k,j,il-i) = 0.0;
+          prim(IVY,k,j,il-i) = std::sqrt(EquilibriumVphi2(rg));
+          prim(IVZ,k,j,il-i) = 0.0;
+          prim(IPR,k,j,il-i) = DiskPressure(rg) + p_atm;
+          continue;
+        }
         Real scale = std::sqrt(pco->x1v(il) / pco->x1v(il-i));
         prim(IDN,k,j,il-i) = prim(IDN,k,j,il);
         prim(IVX,k,j,il-i) = std::min(prim(IVX,k,j,il), 0.0); // diode: only v_r <= 0
@@ -813,6 +887,15 @@ void OuterX1OutflowBC(MeshBlock *pmb, Coordinates *pco, AthenaArray<Real> &prim,
   for (int k=kl; k<=ku; ++k) {
     for (int j=jl; j<=ju; ++j) {
       for (int i=1; i<=ngh; ++i) {
+        if (eq_profile == EQ_KEPLERIAN) {
+          Real rg = pco->x1v(iu+i);
+          prim(IDN,k,j,iu+i) = DiskDensity(rg) + rho_atm;
+          prim(IVX,k,j,iu+i) = 0.0;
+          prim(IVY,k,j,iu+i) = std::sqrt(EquilibriumVphi2(rg));
+          prim(IVZ,k,j,iu+i) = 0.0;
+          prim(IPR,k,j,iu+i) = DiskPressure(rg) + p_atm;
+          continue;
+        }
         Real scale = std::sqrt(pco->x1v(iu) / pco->x1v(iu+i));
         prim(IDN,k,j,iu+i) = prim(IDN,k,j,iu);
         prim(IVX,k,j,iu+i) = std::max(prim(IVX,k,j,iu), 0.0); // diode: only v_r >= 0
