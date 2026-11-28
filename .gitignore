@@ -67,21 +67,17 @@ meshtest.dat
 # compiled doxygen file
 doc/doxy*
 
-# Local working tree: heavy simulation output, helper scripts, LaTeX sources and
-# reports. Deliberately not shipped with the fork.
-# The working tooling is tracked; the *-legacy/ directories are provenance only
-# and stay personal.
-/scripts/*
-!/scripts/practice
-!/scripts/theory
-/materials
+# Local, never shipped: run output, study materials, ath's builds and state, and the
+# agent instructions (they live in their own local repository, linked in)
 /results
-.github
+/materials
+/.ath
+/.agents
 .build_state
 __pycache__/
 *.pyc
-
-# Agent context files
+.github
+AGENTS.md
 CLAUDE.md
 **/CLAUDE.md
 RUNBOOK.md

@@ -1,0 +1,22 @@
+#!/usr/bin/env bash
+# Build the extension and install it where VS Code runs it: the WSL server when there is
+# one, else the local VS Code. Reload the window afterwards (Developer: Reload Window).
+set -euo pipefail
+cd "$(dirname "$0")"
+[ -s "$HOME/.nvm/nvm.sh" ] && . "$HOME/.nvm/nvm.sh" >/dev/null
+command -v npm >/dev/null || { echo "install: npm not found (nvm install 22)"; exit 1; }
+[ -d node_modules ] || npm ci --no-audit --no-fund
+npm run -s compile
+npm test --silent >/dev/null || { echo "install: tests fail (npm test)"; exit 1; }
+npm run -s package >/dev/null
+server=$(ls -dt "$HOME"/.vscode-server/cli/servers/*/server/bin/code-server \
+                "$HOME"/.vscode-server/bin/*/bin/code-server 2>/dev/null | head -1 || true)
+if [ -n "$server" ]; then
+	"$server" --install-extension "$PWD/athena-workbench.vsix" --force
+elif command -v code >/dev/null; then
+	code --install-extension "$PWD/athena-workbench.vsix" --force
+else
+	echo "install: no VS Code found; install $PWD/athena-workbench.vsix by hand"
+	exit 1
+fi
+echo "installed $(node -p "require('./package.json').version"); reload the VS Code window"

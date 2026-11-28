@@ -1,0 +1,57 @@
+<comment>
+problem   = Papaloizou-Pringle torus around a point mass, 3D
+configure = --prob=pp_torus3d --coord=spherical_polar
+
+<job>
+problem_id = pp_torus3d  # basename of output filenames
+
+<output1>
+file_type = vtk           # output format
+variable  = prim          # variables to be output
+dt        = {out1_dt}     # time increment between outputs
+
+<output2>
+file_type   = hst         # output format
+dt          = {out2_dt}   # time increment between outputs
+data_format = %24.16e     # output format specifier
+
+<time>
+cfl_number = {cfl}        # Courant, Friedrichs & Lewy number
+nlim       = -1           # cycle limit (-1 = unlimited)
+tlim       = {tlim}       # time limit
+integrator = vl2          # time integration algorithm
+xorder     = 2            # order of spatial reconstruction
+ncycle_out = 100          # interval for stdout summary info
+
+<mesh>
+nx1    = {nx1}            # number of zones in X1-direction
+x1min  = {x1min}          # minimum value of X1
+x1max  = {x1max}          # maximum value of X1
+x1rat  = {x1rat}          # ratio of adjacent cell widths in X1
+ix1_bc = user             # inner-X1 boundary condition flag
+ox1_bc = user             # outer-X1 boundary condition flag
+
+nx2    = {nx2}            # number of zones in X2-direction
+x2min  = {x2min}          # minimum value of X2
+x2max  = {x2max}          # maximum value of X2
+ix2_bc = reflecting       # inner-X2 boundary condition flag
+ox2_bc = reflecting       # outer-X2 boundary condition flag
+
+nx3    = {nx3}            # number of zones in X3-direction
+x3min  = 0.0              # minimum value of X3
+x3max  = 6.28318530718    # maximum value of X3
+ix3_bc = periodic         # inner-X3 boundary condition flag
+ox3_bc = periodic         # outer-X3 boundary condition flag
+
+<hydro>
+gamma  = {gamma}          # ratio of specific heats
+dfloor = {dfloor}         # density floor
+pfloor = {pfloor}         # pressure floor
+
+<problem>
+GM       = 1.0            # point mass, Athena++'s own gravity source term
+r_c      = 1.0            # radius of the density maximum
+r_in     = {r_in}         # inner edge of the torus
+rho_atm  = {rho_atm}      # atmosphere density at r_c
+pert_amp = {pert_amp}     # density seed amplitude inside the torus
+pert_m   = {pert_m}       # seeded azimuthal mode

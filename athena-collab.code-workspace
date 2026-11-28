@@ -59,5 +59,179 @@
 			"streambuf": "cpp",
 			"typeinfo": "cpp"
 		}
+	},
+	"tasks": {
+		"version": "2.0.0",
+		"inputs": [
+			{
+				"id": "problem",
+				"type": "promptString",
+				"description": "problem (ath info lists them)",
+				"default": "acc_disk_visc"
+			},
+			{
+				"id": "params",
+				"type": "promptString",
+				"description": "parameters as key=value, space separated (empty: defaults)",
+				"default": "orbits=10 frames=11"
+			},
+			{
+				"id": "tag",
+				"type": "promptString",
+				"description": "two or three words for the run's name",
+				"default": "test"
+			},
+			{
+				"id": "ref",
+				"type": "promptString",
+				"description": "run or campaign: id, part of it, last, last-sweep",
+				"default": "last"
+			}
+		],
+		"tasks": [
+			{
+				"label": "ath: status (live)",
+				"type": "shell",
+				"command": "./ath status --watch 10",
+				"problemMatcher": [],
+				"presentation": {
+					"reveal": "always",
+					"panel": "dedicated",
+					"clear": true
+				}
+			},
+			{
+				"label": "ath: run - check first, then ask",
+				"type": "shell",
+				"command": "./ath run ${input:problem} ${input:params} --tag ${input:tag} --dry-run && read -r -p 'Start it? [y/N] ' a && [ \"$a\" = y ] && ./ath run ${input:problem} ${input:params} --tag ${input:tag}",
+				"problemMatcher": [],
+				"presentation": {
+					"reveal": "always",
+					"panel": "shared",
+					"clear": true
+				}
+			},
+			{
+				"label": "ath: campaign from the open plan - dry run",
+				"type": "shell",
+				"command": "./ath sweep \"${file}\" --dry-run",
+				"problemMatcher": [],
+				"presentation": {
+					"reveal": "always",
+					"panel": "shared",
+					"clear": true
+				}
+			},
+			{
+				"label": "ath: campaign from the open plan - start",
+				"type": "shell",
+				"command": "./ath sweep \"${file}\"",
+				"problemMatcher": [],
+				"presentation": {
+					"reveal": "always",
+					"panel": "shared",
+					"clear": true
+				}
+			},
+			{
+				"label": "ath: show",
+				"type": "shell",
+				"command": "./ath show ${input:ref}",
+				"problemMatcher": [],
+				"presentation": {
+					"reveal": "always",
+					"panel": "shared",
+					"clear": true
+				}
+			},
+			{
+				"label": "ath: open README / REPORT",
+				"type": "shell",
+				"command": "code -r \"$(./ath path ${input:ref} --readme)\"",
+				"problemMatcher": [],
+				"presentation": {
+					"reveal": "always",
+					"panel": "shared",
+					"clear": true
+				}
+			},
+			{
+				"label": "ath: check (health verdict)",
+				"type": "shell",
+				"command": "./ath check ${input:ref}",
+				"problemMatcher": [],
+				"presentation": {
+					"reveal": "always",
+					"panel": "shared",
+					"clear": true
+				}
+			},
+			{
+				"label": "ath: figures",
+				"type": "shell",
+				"command": "./ath vis ${input:ref}",
+				"problemMatcher": [],
+				"presentation": {
+					"reveal": "always",
+					"panel": "shared",
+					"clear": true
+				}
+			},
+			{
+				"label": "ath: movie",
+				"type": "shell",
+				"command": "./ath vis ${input:ref} map --movie",
+				"problemMatcher": [],
+				"presentation": {
+					"reveal": "always",
+					"panel": "shared",
+					"clear": true
+				}
+			},
+			{
+				"label": "ath: list runs",
+				"type": "shell",
+				"command": "./ath ls",
+				"problemMatcher": [],
+				"presentation": {
+					"reveal": "always",
+					"panel": "shared",
+					"clear": true
+				}
+			},
+			{
+				"label": "ath: problem info",
+				"type": "shell",
+				"command": "./ath info ${input:problem}",
+				"problemMatcher": [],
+				"presentation": {
+					"reveal": "always",
+					"panel": "shared",
+					"clear": true
+				}
+			},
+			{
+				"label": "ath: verify - quick",
+				"type": "shell",
+				"command": "./ath verify ${input:problem} --wait",
+				"problemMatcher": [],
+				"presentation": {
+					"reveal": "always",
+					"panel": "shared",
+					"clear": true
+				}
+			},
+			{
+				"label": "ath: doctor",
+				"type": "shell",
+				"command": "./ath doctor",
+				"problemMatcher": [],
+				"presentation": {
+					"reveal": "always",
+					"panel": "shared",
+					"clear": true
+				}
+			}
+		]
 	}
 }

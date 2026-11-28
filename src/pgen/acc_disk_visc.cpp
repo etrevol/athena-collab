@@ -5,6 +5,7 @@
 // C++ headers
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include <sstream>
 #include <stdexcept>
 #include <string>
@@ -12,6 +13,7 @@
 // Athena++ headers
 #include "../athena.hpp"
 #include "../athena_arrays.hpp"
+#include "../bvals/bvals.hpp"
 #include "../coordinates/coordinates.hpp"
 #include "../eos/eos.hpp"
 #include "../hydro/hydro.hpp"
@@ -66,7 +68,7 @@ namespace {
   Real T_scale;      // Time scale [s]
   Real mass_scale;   // Mass scale [M_sun]
   Real mdot_scale;   // Mass accretion rate scale [M_sun/yr]
-}
+}  // namespace
 
 // Function declarations
 void NewtonianGravity(MeshBlock *pmb, const Real time, const Real dt,
@@ -76,14 +78,25 @@ void NewtonianGravity(MeshBlock *pmb, const Real time, const Real dt,
 void DiskViscosity(HydroDiffusion *phdif, MeshBlock *pmb,
                    const AthenaArray<Real> &prim, const AthenaArray<Real> &bcc,
                    int is, int ie, int js, int je, int ks, int ke);
-Real TotalDiskMass(MeshBlock *pmb, int iout);
-Real AccretionRate(MeshBlock *pmb, int iout);
 void InnerX1OutflowBC(MeshBlock *pmb, Coordinates *pco, AthenaArray<Real> &prim,
                    FaceField &b, Real time, Real dt,
                    int il, int iu, int jl, int ju, int kl, int ku, int ngh);
 void OuterX1OutflowBC(MeshBlock *pmb, Coordinates *pco, AthenaArray<Real> &prim,
                    FaceField &b, Real time, Real dt,
                    int il, int iu, int jl, int ju, int kl, int ku, int ngh);
+
+// Diagnostics, defined at the end of the file
+Real TotalDiskMass(MeshBlock *pmb, int iout);
+Real InnerMassFlux(MeshBlock *pmb, int iout);
+Real OuterMassFlux(MeshBlock *pmb, int iout);
+Real InnerMassCrossed(MeshBlock *pmb, int iout);
+Real OuterMassCrossed(MeshBlock *pmb, int iout);
+Real CountDensityFloor(MeshBlock *pmb, int iout);
+Real CountPressureFloor(MeshBlock *pmb, int iout);
+Real MinimumDensity(MeshBlock *pmb, int iout);
+Real MinimumPressure(MeshBlock *pmb, int iout);
+Real TimeStepHyperbolic(MeshBlock *pmb, int iout);
+Real TimeStepParabolic(MeshBlock *pmb, int iout);
 
 // Shape function f(r) of the torus.
 Real DiskFunction(Real r) {
@@ -276,10 +289,19 @@ void Mesh::InitUserMeshData(ParameterInput *pin) {
   EnrollUserBoundaryFunction(BoundaryFace::inner_x1, InnerX1OutflowBC);
   EnrollUserBoundaryFunction(BoundaryFace::outer_x1, OuterX1OutflowBC);
 
-  // Enroll user history output functions
-  AllocateUserHistoryOutput(2);
+  // Masses are per L_0 of height (x3 spans the unit length in 2D), rates per year
+  AllocateUserHistoryOutput(11);
   EnrollUserHistoryOutput(0, TotalDiskMass, "disk_mass", UserHistoryOperation::sum);
-  EnrollUserHistoryOutput(1, AccretionRate, "mdot_in", UserHistoryOperation::sum);
+  EnrollUserHistoryOutput(1, InnerMassFlux, "mdot_in", UserHistoryOperation::sum);
+  EnrollUserHistoryOutput(2, OuterMassFlux, "mdot_out", UserHistoryOperation::sum);
+  EnrollUserHistoryOutput(3, InnerMassCrossed, "m_in", UserHistoryOperation::sum);
+  EnrollUserHistoryOutput(4, OuterMassCrossed, "m_out", UserHistoryOperation::sum);
+  EnrollUserHistoryOutput(5, CountDensityFloor, "n_dfloor", UserHistoryOperation::sum);
+  EnrollUserHistoryOutput(6, CountPressureFloor, "n_pfloor", UserHistoryOperation::sum);
+  EnrollUserHistoryOutput(7, MinimumDensity, "rho_min", UserHistoryOperation::min);
+  EnrollUserHistoryOutput(8, MinimumPressure, "p_min", UserHistoryOperation::min);
+  EnrollUserHistoryOutput(9, TimeStepHyperbolic, "dt_hyd", UserHistoryOperation::min);
+  EnrollUserHistoryOutput(10, TimeStepParabolic, "dt_visc", UserHistoryOperation::min);
 
   return;
 }
@@ -393,7 +415,107 @@ void DiskViscosity(HydroDiffusion *phdif, MeshBlock *pmb,
   return;
 }
 
-// Mass of the disk body [M_sun]; the ambient is excluded.
+// Inner radial boundary: outflow only. While the edge cell flows out, rho and p are
+// copied and v_r with them. When it flows in, the ghosts mirror rho, p and v_r: the face
+// states are then symmetric and the mass flux is exactly zero. A ghost with v_r = 0 and
+// copied rho, p would not do: the rarefaction between it and the receding gas draws mass
+// out of the ghost, an unlimited source. v_phi ~ r^(-1/2) keeps a Keplerian ambient
+// balanced.
+void InnerX1OutflowBC(MeshBlock *pmb, Coordinates *pco, AthenaArray<Real> &prim,
+                   FaceField &b, Real time, Real dt,
+                   int il, int iu, int jl, int ju, int kl, int ku, int ngh) {
+  for (int k=kl; k<=ku; ++k) {
+    for (int j=jl; j<=ju; ++j) {
+      const bool outflow = prim(IVX,k,j,il) < 0.0;
+      for (int i=1; i<=ngh; ++i) {
+        const int src = outflow ? il : il+i-1;
+        Real scale = std::sqrt(pco->x1v(il) / pco->x1v(il-i));
+        prim(IDN,k,j,il-i) = prim(IDN,k,j,src);
+        prim(IVX,k,j,il-i) = outflow ? prim(IVX,k,j,il) : -prim(IVX,k,j,src);
+        prim(IVY,k,j,il-i) = prim(IVY,k,j,il) * scale;
+        prim(IVZ,k,j,il-i) = prim(IVZ,k,j,il);
+        prim(IPR,k,j,il-i) = prim(IPR,k,j,src);
+      }
+    }
+  }
+  return;
+}
+
+// Outer radial boundary: as the inner, with outflow meaning v_r > 0.
+void OuterX1OutflowBC(MeshBlock *pmb, Coordinates *pco, AthenaArray<Real> &prim,
+                   FaceField &b, Real time, Real dt,
+                   int il, int iu, int jl, int ju, int kl, int ku, int ngh) {
+  for (int k=kl; k<=ku; ++k) {
+    for (int j=jl; j<=ju; ++j) {
+      const bool outflow = prim(IVX,k,j,iu) > 0.0;
+      for (int i=1; i<=ngh; ++i) {
+        const int src = outflow ? iu : iu-i+1;
+        Real scale = std::sqrt(pco->x1v(iu) / pco->x1v(iu+i));
+        prim(IDN,k,j,iu+i) = prim(IDN,k,j,src);
+        prim(IVX,k,j,iu+i) = outflow ? prim(IVX,k,j,iu) : -prim(IVX,k,j,src);
+        prim(IVY,k,j,iu+i) = prim(IVY,k,j,iu) * scale;
+        prim(IVZ,k,j,iu+i) = prim(IVZ,k,j,iu);
+        prim(IPR,k,j,iu+i) = prim(IPR,k,j,src);
+      }
+    }
+  }
+  return;
+}
+
+// Diagnostics. Nothing below changes the solution.
+
+namespace {
+  // Indices into ruser_meshblock_data[0]: mass that left through each radial boundary
+  // since t = 0 [code units]. User MeshBlock data is written to restart files, so the
+  // totals survive a resume.
+  const int IM_IN = 0;
+  const int IM_OUT = 1;
+
+  bool OnInnerX1(MeshBlock *pmb) {
+    return pmb->pbval->block_bcs[BoundaryFace::inner_x1] == BoundaryFlag::user;
+  }
+
+  bool OnOuterX1(MeshBlock *pmb) {
+    return pmb->pbval->block_bcs[BoundaryFace::outer_x1] == BoundaryFlag::user;
+  }
+
+  // Mass per unit time through the face x1f(i) [code units], positive towards +r. It is
+  // the Riemann flux the integrator applied, not rho*v_r of the adjacent cell: the
+  // latter, taken at x1v and multiplied by the face area, undercounts a steady inflow by
+  // x1f/x1v (6% at x1min with nx1 = 128).
+  Real FaceMassFlux(MeshBlock *pmb, int i) {
+    AthenaArray<Real> &x1flux = pmb->phydro->flux[X1DIR];
+    Real sum = 0.0;
+    for (int k=pmb->ks; k<=pmb->ke; ++k) {
+      for (int j=pmb->js; j<=pmb->je; ++j) {
+        sum += x1flux(IDN,k,j,i) * pmb->pcoord->GetFace1Area(k,j,i);
+      }
+    }
+    return sum;
+  }
+}  // namespace
+
+void MeshBlock::InitUserMeshBlockData(ParameterInput *pin) {
+  AllocateRealUserMeshBlockDataField(1);
+  ruser_meshblock_data[0].NewAthenaArray(2);
+
+  AllocateUserOutputVariables(4);
+  SetUserOutputVariableName(0, "f_grav");
+  SetUserOutputVariableName(1, "f_centr");
+  SetUserOutputVariableName(2, "f_press");
+  SetUserOutputVariableName(3, "f_sum");
+}
+
+// Called once per cycle after the last stage, when flux[X1DIR] holds the fluxes that
+// made the update. With vl2 (and rk1) that is the whole update, so m_in and m_out close
+// the mass budget exactly; with rk2/rk3 the stages mix and the last one is an estimate.
+void MeshBlock::UserWorkInLoop() {
+  const Real dt = pmy_mesh->dt;
+  if (OnInnerX1(this)) ruser_meshblock_data[0](IM_IN) -= dt * FaceMassFlux(this, is);
+  if (OnOuterX1(this)) ruser_meshblock_data[0](IM_OUT) += dt * FaceMassFlux(this, ie+1);
+}
+
+// Mass of the disk body [M_sun]: cells above 2 rho_atm, ambient subtracted.
 Real TotalDiskMass(MeshBlock *pmb, int iout) {
   Real mass_sum = 0.0;
   const Real rho_cut = 2.0 * rho_atm;
@@ -403,44 +525,95 @@ Real TotalDiskMass(MeshBlock *pmb, int iout) {
       for (int i=pmb->is; i<=pmb->ie; ++i) {
         Real rho_code = pmb->phydro->w(IDN,k,j,i);
         if (rho_code <= rho_cut) continue;
-        Real vol = pmb->pcoord->GetCellVolume(k,j,i);
-
-        mass_sum += (rho_code - rho_atm) * vol;
+        mass_sum += (rho_code - rho_atm) * pmb->pcoord->GetCellVolume(k,j,i);
       }
     }
   }
-
   return mass_sum * mass_scale;
 }
 
-// Mass flux through the inner boundary [M_sun/yr], positive inward; counted by the
-// MeshBlock that owns the boundary.
-Real AccretionRate(MeshBlock *pmb, int iout) {
-  Real mdot_sum = 0.0;
-
-  const Real x1min_mesh = pmb->pmy_mesh->mesh_size.x1min;
-  const Real tol = 1.0e-10 * std::max(1.0, std::fabs(x1min_mesh));
-  if (std::fabs(pmb->block_size.x1min - x1min_mesh) > tol) return 0.0;
-
-  int i = pmb->is;
-  for (int k=pmb->ks; k<=pmb->ke; ++k) {
-    for (int j=pmb->js; j<=pmb->je; ++j) {
-      Real rho_code = pmb->phydro->w(IDN,k,j,i);
-      Real vr_code = pmb->phydro->w(IVX,k,j,i);
-      Real area = pmb->pcoord->GetFace1Area(k,j,i);
-
-      mdot_sum += -rho_code * vr_code * area;
-    }
-  }
-  return mdot_sum * mdot_scale;
+// Accretion rate through x1min [M_sun/yr], positive into the hole.
+Real InnerMassFlux(MeshBlock *pmb, int iout) {
+  return OnInnerX1(pmb) ? -FaceMassFlux(pmb, pmb->is) * mdot_scale : 0.0;
 }
 
-void MeshBlock::InitUserMeshBlockData(ParameterInput *pin) {
-  AllocateUserOutputVariables(4);
-  SetUserOutputVariableName(0, "f_grav");
-  SetUserOutputVariableName(1, "f_centr");
-  SetUserOutputVariableName(2, "f_press");
-  SetUserOutputVariableName(3, "f_sum");
+// Outflow rate through x1max [M_sun/yr], positive outwards.
+Real OuterMassFlux(MeshBlock *pmb, int iout) {
+  return OnOuterX1(pmb) ? FaceMassFlux(pmb, pmb->ie+1) * mdot_scale : 0.0;
+}
+
+// Mass accreted through x1min since t = 0 [M_sun].
+Real InnerMassCrossed(MeshBlock *pmb, int iout) {
+  return pmb->ruser_meshblock_data[0](IM_IN) * mass_scale;
+}
+
+// Mass lost through x1max since t = 0 [M_sun].
+Real OuterMassCrossed(MeshBlock *pmb, int iout) {
+  return pmb->ruser_meshblock_data[0](IM_OUT) * mass_scale;
+}
+
+// Cells on a floor; zero in a healthy run. The window is 1e-6, not round-off: the floor
+// is imposed on the energy and p comes back through E - e_kin, which in a cold fast
+// flow loses digits, so a floored cell reads a few parts in 1e5 above pfloor.
+Real CountDensityFloor(MeshBlock *pmb, int iout) {
+  Real n = 0.0;
+  const Real cut = rho_floor * (1.0 + 1.0e-6);
+  for (int k=pmb->ks; k<=pmb->ke; ++k) {
+    for (int j=pmb->js; j<=pmb->je; ++j) {
+      for (int i=pmb->is; i<=pmb->ie; ++i) {
+        if (pmb->phydro->w(IDN,k,j,i) <= cut) n += 1.0;
+      }
+    }
+  }
+  return n;
+}
+
+Real CountPressureFloor(MeshBlock *pmb, int iout) {
+  Real n = 0.0;
+  const Real cut = press_floor * (1.0 + 1.0e-6);
+  for (int k=pmb->ks; k<=pmb->ke; ++k) {
+    for (int j=pmb->js; j<=pmb->je; ++j) {
+      for (int i=pmb->is; i<=pmb->ie; ++i) {
+        if (pmb->phydro->w(IPR,k,j,i) <= cut) n += 1.0;
+      }
+    }
+  }
+  return n;
+}
+
+// The margin left above the floors [code units]: it shrinks long before a floor fires.
+Real MinimumDensity(MeshBlock *pmb, int iout) {
+  Real d_min = std::numeric_limits<Real>::max();
+  for (int k=pmb->ks; k<=pmb->ke; ++k) {
+    for (int j=pmb->js; j<=pmb->je; ++j) {
+      for (int i=pmb->is; i<=pmb->ie; ++i) {
+        d_min = std::min(d_min, pmb->phydro->w(IDN,k,j,i));
+      }
+    }
+  }
+  return d_min;
+}
+
+Real MinimumPressure(MeshBlock *pmb, int iout) {
+  Real p_min = std::numeric_limits<Real>::max();
+  for (int k=pmb->ks; k<=pmb->ke; ++k) {
+    for (int j=pmb->js; j<=pmb->je; ++j) {
+      for (int i=pmb->is; i<=pmb->ie; ++i) {
+        p_min = std::min(p_min, pmb->phydro->w(IPR,k,j,i));
+      }
+    }
+  }
+  return p_min;
+}
+
+// The two limits on the next step [code time]; Athena++ applies the smaller one. dt_visc
+// is the largest Real when viscosity is off.
+Real TimeStepHyperbolic(MeshBlock *pmb, int iout) {
+  return pmb->pmy_mesh->dt_hyperbolic;
+}
+
+Real TimeStepParabolic(MeshBlock *pmb, int iout) {
+  return pmb->pmy_mesh->dt_parabolic;
 }
 
 // Radial force balance per unit mass, written as uov: gravity, centrifugal, pressure
@@ -489,43 +662,4 @@ void MeshBlock::UserWorkBeforeOutput(ParameterInput *pin) {
       }
     }
   }
-}
-
-// Inner radial boundary: zero-gradient rho and p, v_r <= 0 only, v_phi ~ r^(-1/2) so the
-// ghost zones stay balanced.
-void InnerX1OutflowBC(MeshBlock *pmb, Coordinates *pco, AthenaArray<Real> &prim,
-                   FaceField &b, Real time, Real dt,
-                   int il, int iu, int jl, int ju, int kl, int ku, int ngh) {
-  for (int k=kl; k<=ku; ++k) {
-    for (int j=jl; j<=ju; ++j) {
-      for (int i=1; i<=ngh; ++i) {
-        Real scale = std::sqrt(pco->x1v(il) / pco->x1v(il-i));
-        prim(IDN,k,j,il-i) = prim(IDN,k,j,il);
-        prim(IVX,k,j,il-i) = std::min(prim(IVX,k,j,il), 0.0); // diode: only v_r <= 0
-        prim(IVY,k,j,il-i) = prim(IVY,k,j,il) * scale;
-        prim(IVZ,k,j,il-i) = prim(IVZ,k,j,il);
-        prim(IPR,k,j,il-i) = prim(IPR,k,j,il);
-      }
-    }
-  }
-  return;
-}
-
-// Outer radial boundary: as the inner, with v_r >= 0.
-void OuterX1OutflowBC(MeshBlock *pmb, Coordinates *pco, AthenaArray<Real> &prim,
-                   FaceField &b, Real time, Real dt,
-                   int il, int iu, int jl, int ju, int kl, int ku, int ngh) {
-  for (int k=kl; k<=ku; ++k) {
-    for (int j=jl; j<=ju; ++j) {
-      for (int i=1; i<=ngh; ++i) {
-        Real scale = std::sqrt(pco->x1v(iu) / pco->x1v(iu+i));
-        prim(IDN,k,j,iu+i) = prim(IDN,k,j,iu);
-        prim(IVX,k,j,iu+i) = std::max(prim(IVX,k,j,iu), 0.0); // diode: only v_r >= 0
-        prim(IVY,k,j,iu+i) = prim(IVY,k,j,iu) * scale;
-        prim(IVZ,k,j,iu+i) = prim(IVZ,k,j,iu);
-        prim(IPR,k,j,iu+i) = prim(IPR,k,j,iu);
-      }
-    }
-  }
-  return;
 }

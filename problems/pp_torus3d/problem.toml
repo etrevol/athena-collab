@@ -1,0 +1,57 @@
+[problem]
+title = "Papaloizou-Pringle torus around a point mass, 3D (r, theta, phi)"
+pgen = "pp_torus3d"
+configure = ["--coord=spherical_polar"]
+coordinates = "spherical_polar"
+template = "athinput.template"
+time_unit = "orbit"               # one orbital period at r_c
+figures = [
+  "history",
+  { kind = "map", fields = ["rho", "vel3"], name = "meridian" },
+  { kind = "map", fields = ["rho"], cut = "x2=pi/2", name = "equator" },
+  { kind = "map", fields = ["rho"], cut = "x2=pi/2", norm = "azimuthal", name = "equator_deviation" },
+  { kind = "map", fields = ["rho"], cut = "x2=pi/2", norm = "azimuthal", movie = true, name = "equator_deviation_movie" },
+  { kind = "profiles", fields = ["rho", "press", "vel3"] },
+  { kind = "cube", fields = ["rho"], name = "cube" },
+  { kind = "cube", fields = ["rho"], movie = true, spin = 3.0, name = "cube_movie" },
+]
+
+# how figures write quantities: symbol / unit, in mathtext (ath vis)
+[units]
+length = "r_c"
+time = "P_\\mathrm{orb}"
+time_code = "r_c/v_\\mathrm{K}"
+density = "\\rho_\\mathrm{max}"
+pressure = "\\rho_\\mathrm{max} v_\\mathrm{K}^2"
+velocity = "v_\\mathrm{K}"
+specific_energy = "v_\\mathrm{K}^2"
+momentum = "\\rho_\\mathrm{max} v_\\mathrm{K}"
+angular_momentum = "r_c v_\\mathrm{K}"
+frequency = "v_\\mathrm{K}/r_c"
+
+# Code units: GM = 1, r_c = 1, rho_max = 1, so velocities are in v_K(r_c) and one orbit is 2 pi.
+[params]
+r_in     = { default = 0.75, unit = "r_c", kind = "physical", doc = "inner edge of the torus; the outer edge follows from l = const", symbol = "r_\\mathrm{in}" }
+gamma    = { default = 1.6666666666666667, unit = "", kind = "physical", doc = "adiabatic index", symbol = "\\gamma" }
+pert_amp = { default = 0.01, unit = "", kind = "physical", doc = "density seed amplitude, rho (1 + A cos(m phi)) inside the torus; 0 = none", symbol = "A" }
+pert_m   = { default = 1,    unit = "", kind = "physical", doc = "seeded azimuthal mode", symbol = "m" }
+
+rho_atm  = { default = 1.0e-4, unit = "rho_max", kind = "numerical", doc = "atmosphere density at r_c; it falls as r^(-3/2)", symbol = "\\rho_\\mathrm{atm}" }
+theta_half = { default = 0.6, unit = "rad", kind = "numerical", doc = "the domain spans pi/2 +- theta_half", symbol = "\\Delta\\theta" }
+x1min    = { default = 0.5, unit = "r_c", kind = "numerical", doc = "inner radius of the domain" }
+x1max    = { default = 2.5, unit = "r_c", kind = "numerical", doc = "outer radius of the domain" }
+cfl      = { default = 0.3, unit = "", kind = "numerical", doc = "Courant number", symbol = "C_\\mathrm{CFL}" }
+dfloor   = { default = 1.0e-8, unit = "rho_max", kind = "numerical", doc = "density floor" }
+pfloor   = { default = 1.0e-10, unit = "", kind = "numerical", doc = "pressure floor" }
+
+orbits   = { default = 3.0, unit = "orbit", kind = "run", doc = "run length" }
+frames   = { default = 25,  unit = "", kind = "run", doc = "snapshots, evenly spaced, including t = 0" }
+nx1      = { default = 48,  unit = "", kind = "run", doc = "radial cells, logarithmically spaced", symbol = "N_r" }
+nx2      = { default = 32,  unit = "", kind = "run", doc = "polar cells", symbol = "N_\\theta" }
+nx3      = { default = 64,  unit = "", kind = "run", doc = "azimuthal cells", symbol = "N_\\phi" }
+
+# What ath verify may rely on.
+[verify]
+equilibrium = false                 # the atmosphere meets the torus surface out of balance
+symmetry = "none"
+mass_column = "torus_mass"
