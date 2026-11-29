@@ -1,4 +1,14 @@
 #!/usr/bin/env bash
-# ath: build, run, watch and judge simulations in this tree. `./ath --help`.
-root="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"
-ATH_ROOT="$root" PYTHONPATH="$root/tools/ath${PYTHONPATH:+:$PYTHONPATH}" exec python3 -m ath "$@"
+# ath lives in the athenapp repository (~/athenapp/ath); this runs the installed tool on
+# this tree. Install: uv tool install --python 3.10 --editable ~/athenapp/ath --with-editable ~/athenapp
+self="$(readlink -f "${BASH_SOURCE[0]}")"
+root="$(dirname "$self")"
+bin="$(command -v ath 2>/dev/null)"
+if [ -z "$bin" ] || [ "$(readlink -f "$bin")" = "$self" ]; then
+  bin="$HOME/.local/bin/ath"
+fi
+if [ ! -x "$bin" ] || [ "$(readlink -f "$bin")" = "$self" ]; then
+  echo "ath: not installed; uv tool install --python 3.10 --editable ~/athenapp/ath --with-editable ~/athenapp" >&2
+  exit 127
+fi
+ATH_ROOT="$root" exec "$bin" "$@"
