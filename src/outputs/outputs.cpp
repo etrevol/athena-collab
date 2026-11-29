@@ -407,7 +407,15 @@ Outputs::Outputs(Mesh *pm, ParameterInput *pin) {
           } else {
             if (Globals::my_rank == 0) {
               std::cout << "Ignoring unknown data_format '" << op.data_format
-                        << "' in output block '" << op.block_name << "'" << std::endl;
+                        << "' in output block '" << op.block_name
+                        << "', using default" << std::endl;
+            }
+            // without a type the block would leave a null node in the output list
+            op.data_format.clear();
+            if (H5_DOUBLE_PRECISION_ENABLED) {
+              pnew_type = new ATHDF5Output<double>(op);
+            } else {
+              pnew_type = new ATHDF5Output<float>(op);
             }
           }
 #else
