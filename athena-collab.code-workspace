@@ -1,7 +1,16 @@
 {
 	"folders": [
 		{
+			"name": "athena-collab",
 			"path": "."
+		},
+		{
+			"name": "astro-research",
+			"path": "../astro-research"
+		},
+		{
+			"name": "results/athena",
+			"path": "../results/athena"
 		}
 	],
 	"settings": {
@@ -58,6 +67,32 @@
 			"stdexcept": "cpp",
 			"streambuf": "cpp",
 			"typeinfo": "cpp"
+		},
+		"files.watcherExclude": {
+			"**/*.athdf": true,
+			"**/*.rst": true,
+			"**/*.vtk": true,
+			"**/*.tab": true,
+			"**/*.h5": true,
+			"**/*.hdf5": true,
+			"**/*.npz": true,
+			"**/*.npy": true,
+			"**/*.fits": true,
+			"**/*.mp4": true,
+			"**/*_[0-9][0-9][0-9][0-9][0-9]": true
+		},
+		"search.exclude": {
+			"**/*.athdf": true,
+			"**/*.rst": true,
+			"**/*.vtk": true,
+			"**/*.tab": true,
+			"**/*.h5": true,
+			"**/*.hdf5": true,
+			"**/*.npz": true,
+			"**/*.npy": true,
+			"**/*.fits": true,
+			"**/*.mp4": true,
+			"**/*_[0-9][0-9][0-9][0-9][0-9]": true
 		}
 	},
 	"tasks": {
@@ -98,6 +133,9 @@
 					"reveal": "always",
 					"panel": "dedicated",
 					"clear": true
+				},
+				"options": {
+					"cwd": "${workspaceFolder:athena-collab}"
 				}
 			},
 			{
@@ -109,6 +147,9 @@
 					"reveal": "always",
 					"panel": "shared",
 					"clear": true
+				},
+				"options": {
+					"cwd": "${workspaceFolder:athena-collab}"
 				}
 			},
 			{
@@ -120,6 +161,9 @@
 					"reveal": "always",
 					"panel": "shared",
 					"clear": true
+				},
+				"options": {
+					"cwd": "${workspaceFolder:athena-collab}"
 				}
 			},
 			{
@@ -131,6 +175,9 @@
 					"reveal": "always",
 					"panel": "shared",
 					"clear": true
+				},
+				"options": {
+					"cwd": "${workspaceFolder:athena-collab}"
 				}
 			},
 			{
@@ -142,6 +189,9 @@
 					"reveal": "always",
 					"panel": "shared",
 					"clear": true
+				},
+				"options": {
+					"cwd": "${workspaceFolder:athena-collab}"
 				}
 			},
 			{
@@ -153,6 +203,9 @@
 					"reveal": "always",
 					"panel": "shared",
 					"clear": true
+				},
+				"options": {
+					"cwd": "${workspaceFolder:athena-collab}"
 				}
 			},
 			{
@@ -164,6 +217,9 @@
 					"reveal": "always",
 					"panel": "shared",
 					"clear": true
+				},
+				"options": {
+					"cwd": "${workspaceFolder:athena-collab}"
 				}
 			},
 			{
@@ -175,6 +231,9 @@
 					"reveal": "always",
 					"panel": "shared",
 					"clear": true
+				},
+				"options": {
+					"cwd": "${workspaceFolder:athena-collab}"
 				}
 			},
 			{
@@ -186,6 +245,9 @@
 					"reveal": "always",
 					"panel": "shared",
 					"clear": true
+				},
+				"options": {
+					"cwd": "${workspaceFolder:athena-collab}"
 				}
 			},
 			{
@@ -197,6 +259,9 @@
 					"reveal": "always",
 					"panel": "shared",
 					"clear": true
+				},
+				"options": {
+					"cwd": "${workspaceFolder:athena-collab}"
 				}
 			},
 			{
@@ -208,6 +273,9 @@
 					"reveal": "always",
 					"panel": "shared",
 					"clear": true
+				},
+				"options": {
+					"cwd": "${workspaceFolder:athena-collab}"
 				}
 			},
 			{
@@ -219,6 +287,9 @@
 					"reveal": "always",
 					"panel": "shared",
 					"clear": true
+				},
+				"options": {
+					"cwd": "${workspaceFolder:athena-collab}"
 				}
 			},
 			{
@@ -230,6 +301,9 @@
 					"reveal": "always",
 					"panel": "shared",
 					"clear": true
+				},
+				"options": {
+					"cwd": "${workspaceFolder:athena-collab}"
 				}
 			}
 		]
