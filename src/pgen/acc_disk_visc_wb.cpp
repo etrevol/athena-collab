@@ -1,6 +1,8 @@
 //========================================================================================
-// Papaloizou-Pringle torus with alpha-viscosity. Cylindrical (r, phi), 2.5D.
-// Well-balanced variant of acc_disk_visc.cpp; bitwise identical to it with wb_mode = off.
+// Papaloizou-Pringle torus or power-law Keplerian disk with alpha viscosity in
+// cylindrical (r, phi) coordinates, with optional well-balancing by the deviation method
+// (Berberich, Chandrashekar & Klingenberg 2021). With wb_mode = off the scheme is the
+// standard Athena++ one.
 //========================================================================================
 
 // C++ headers
@@ -33,27 +35,27 @@ namespace {
   const Real M_SUN   = 1.98841e33;     // Solar mass [g]
   const Real YR_TO_S = 3.15576e7;      // Year to seconds conversion
 
-  // Input Physical Parameters
+  // Input parameters
   Real T_0;          // Reference temperature [K]
   Real mu_gas;       // Mean molecular weight
   Real chi_param;    // Scaling parameter (r_0 / r_g)
   Real M_bh;         // Black hole mass [M_sun]
   Real rho_0;        // Reference physical density [g/cm^3]
 
-  // Derived Dimensionless Parameters
-  Real beta_param;   // Dimensionless gravity (calculated internally)
-  Real r_center;     // Dimensionless shifted center of the disk
-  Real C_prime;      // Geometric disk thickness parameter
+  // Derived dimensionless parameters
+  Real beta_param;   // Dimensionless gravity
+  Real r_center;     // Radius of the density maximum
+  Real C_prime;      // Torus thickness parameter
   Real gamma_gas;    // Adiabatic index
   Real n_poly;       // Polytropic index
-  Real nu_iso;       // Kinematic viscosity (isotropic, Athena++ core parameter)
+  Real nu_iso;       // Isotropic kinematic viscosity of the Athena++ core
   Real alpha_visc;   // Alpha viscosity parameter
-  Real rho_floor;    // Density floor (hard numerical safety net)
-  Real press_floor;  // Pressure floor (hard numerical safety net)
-  Real r_inner;      // Inner disk geometric boundary
-  Real r_outer;      // Outer disk geometric boundary
+  Real rho_floor;    // Density floor
+  Real press_floor;  // Pressure floor
+  Real r_inner;      // Inner edge of the torus
+  Real r_outer;      // Outer edge of the torus
 
-  // Ambient medium: a balanced background, distinct from the floors
+  // Ambient medium in equilibrium, above the floors
   Real rho_atm;      // Ambient density
   Real cs2_atm;      // Ambient p/rho
   Real p_atm;        // Ambient pressure
@@ -62,10 +64,10 @@ namespace {
   std::string wb_file;  // Basename of the residual file, one per MeshBlock
   int wb_recon;      // x1 face states, dw = w - w_eq: 0 = Rec(w),
                      // 1 = Rec(w_eq) + Rec(dw), 2 = w_eq(r_face) + Rec(dw)
-  Real pert_vr;      // Initial v_r bump [local c_s]
-  Real pert_r0;      // Bump centre
-  Real pert_w;       // Bump width
-  int pert_m;        // Azimuthal mode of the bump (0 = axisymmetric)
+  Real pert_vr;      // Perturbation of the initial v_r [local c_s]
+  Real pert_r0;      // Centre of the perturbation
+  Real pert_w;       // Width of the perturbation
+  int pert_m;        // Azimuthal wavenumber of the perturbation (0 = axisymmetric)
 
   // Which analytic equilibrium the generator builds and well-balances against
   const int EQ_TORUS = 0;      // Papaloizou-Pringle torus, l = const, with a free surface
@@ -86,7 +88,7 @@ namespace {
   Real kep_hr;       // c_s/v_K at kep_r0, the scale height that fixes kep_t0
   Real kep_t0;       // (p/rho) at kep_r0, derived from kep_hr
 
-  // Physical Scaling Factors (for history output)
+  // Physical scales for the history output
   Real r_g;          // Schwarzschild radius 2GM/c^2 [cm]
   Real L_0;          // Length scale [cm]
   Real V_0;          // Velocity scale (sound speed) [cm/s]
@@ -295,11 +297,11 @@ void Mesh::InitUserMeshData(ParameterInput *pin) {
   // Dimensionless gravity parameter
   beta_param = (C_LIGHT * C_LIGHT) / (2.0 * chi_param * cs0_sq);
 
-  // Disk boundaries r_inner, r_outer
+  // Inner and outer edges of the torus
   Real discriminant = 1.0 - 2.0 * C_prime;
   if (discriminant < 0.0) {
     std::stringstream msg;
-    msg << "### FATAL ERROR in acc_disk_visc.cpp" << std::endl
+    msg << "### FATAL ERROR in acc_disk_visc_wb.cpp" << std::endl
         << "Invalid C_prime = " << C_prime << ". Must satisfy 2*C' < 1." << std::endl;
     ATHENA_ERROR(msg);
   }
@@ -373,7 +375,7 @@ void Mesh::InitUserMeshData(ParameterInput *pin) {
 
   if (rho_atm <= rho_floor || p_atm <= press_floor) {
     std::stringstream msg;
-    msg << "### FATAL ERROR in acc_disk_visc.cpp" << std::endl
+    msg << "### FATAL ERROR in acc_disk_visc_wb.cpp" << std::endl
         << "The ambient medium must sit strictly above the numerical floors." << std::endl
         << "  rho_atm = " << rho_atm << "  dfloor = " << rho_floor << std::endl
         << "  p_atm   = " << p_atm   << "  pfloor = " << press_floor << std::endl;
@@ -396,7 +398,7 @@ void Mesh::InitUserMeshData(ParameterInput *pin) {
     ATHENA_ERROR(msg);
   }
 
-  // A residual measured with viscosity or a perturbation would freeze them in place
+  // A residual measured with viscosity or a perturbation would contain them
   if (wb_mode == 1 && (alpha_visc > 0.0 || pert_vr != 0.0)) {
     std::stringstream msg;
     msg << "### FATAL ERROR in acc_disk_visc_wb.cpp" << std::endl
@@ -420,7 +422,7 @@ void Mesh::InitUserMeshData(ParameterInput *pin) {
 
   if (alpha_visc > 0.0 && nu_iso <= 0.0) {
     std::stringstream msg;
-    msg << "### FATAL ERROR in acc_disk_visc.cpp" << std::endl
+    msg << "### FATAL ERROR in acc_disk_visc_wb.cpp" << std::endl
         << "alpha = " << alpha_visc << " > 0 requires <problem>/nu_iso > 0 as well."
         << std::endl
         << "Athena++ gates ViscousFluxIso() on nu_iso > 0; without it the enrolled"
@@ -445,7 +447,7 @@ void Mesh::InitUserMeshData(ParameterInput *pin) {
               << std::endl;
   }
 
-  // Output model parameters to console
+  // Model parameters
   if (Globals::my_rank == 0) {
     std::cout << std::endl;
     std::cout << "===========================================================" << std::endl;
@@ -604,8 +606,8 @@ void NewtonianGravity(MeshBlock *pmb, const Real time, const Real dt,
         // Total energy: work done by gravity on the numerical mass flux
         Real fm = x1flux(IDN,k,j,i), fp = x1flux(IDN,k,j,i+1);
         if (deviation) {
-          // Swap the core's x1 flux for the deviation flux: divergence, phi-momentum
-          // geometric term and gravity work
+          // Replace the core x1 flux by the deviation flux in the divergence, the
+          // phi-momentum geometric term and the gravity work
           Real am = pmb->pcoord->GetFace1Area(k,j,i);
           Real ap = pmb->pcoord->GetFace1Area(k,j,i+1);
           Real vol = pmb->pcoord->GetCellVolume(k,j,i);
@@ -622,8 +624,8 @@ void NewtonianGravity(MeshBlock *pmb, const Real time, const Real dt,
         if (wb_mode > 0) {
           AthenaArray<Real> &res = pmb->ruser_meshblock_data[WbStage(pmb, dt)];
           if (wb_mode == 1 && pmb->ruser_meshblock_data[2](WbStage(pmb, dt)) == 0.0) {
-            // First visit of this stage starts from the equilibrium: the change is the
-            // residual
+            // The first visit of a stage starts from the equilibrium, so the change is
+            // the residual
             Real d0  = prim(IDN,k,j,i);
             Real m10 = d0 * prim(IVX,k,j,i);
             Real m20 = d0 * prim(IVY,k,j,i);
@@ -694,8 +696,6 @@ void DiskViscosity(HydroDiffusion *phdif, MeshBlock *pmb,
 
         // Density weight: ~1 in the disk body, ~0 in the ambient
         Real w = (cut2 > 0.0) ? (rho*rho / (rho*rho + cut2)) : 1.0;
-
-        // nu = alpha * (gamma/sqrt(beta)) * (p/rho) * r^(3/2)
         Real nu_func = coeff * (press / rho) * std::pow(r, 1.5) * w;
 
         phdif->nu(HydroDiffusion::DiffProcess::iso, k, j, i) = nu_func;
@@ -804,11 +804,7 @@ void MeshBlock::UserWorkBeforeOutput(ParameterInput *pin) {
         Real rho   = phydro->w(IDN,k,j,i);
         Real press = phydro->w(IPR,k,j,i);
         Real v_phi = phydro->w(IVY,k,j,i);
-
-        // Gravity
         Real f_grav = -beta_param / (r * r);
-
-        // Centrifugal
         Real f_centr = v_phi * v_phi / r;
 
         // Pressure gradient -(1/rho) dp/dr, centred away from the block edges
@@ -829,8 +825,6 @@ void MeshBlock::UserWorkBeforeOutput(ParameterInput *pin) {
           dPdr = (press - P_m) / (r - r_m);
         }
         Real f_press = -(1.0 / std::max(rho, rho_floor)) * dPdr;
-
-        // Net radial force
         Real f_sum = f_grav + f_centr + f_press;
 
         user_out_var(0,k,j,i) = f_grav;
@@ -847,12 +841,11 @@ void MeshBlock::UserWorkBeforeOutput(ParameterInput *pin) {
   }
 }
 
-// Inner radial boundary. For the torus the domain edge lies in the uniform ambient
-// medium, where a zero-gradient rho and p with v_phi ~ r^(-1/2) keeps the ghost zones
-// balanced and a diode admits only inflow. A power-law disk has no such edge, so its
-// ghost zones are held at the analytic equilibrium, as the stock disk.cpp does; anything
-// else drives a flow at the boundary and the measured imbalance would be that, not the
-// scheme's.
+// Inner radial boundary. For the torus the boundary lies in the uniform ambient medium:
+// zero-gradient rho and p with v_phi ~ r^(-1/2) keep the ghost zones in equilibrium, and
+// a diode admits only inflow. A power-law disk extends to the boundary, so its ghost
+// zones are held at the analytic equilibrium, as in the Athena++ disk.cpp; otherwise the
+// boundary itself would drive a flow.
 void InnerX1OutflowBC(MeshBlock *pmb, Coordinates *pco, AthenaArray<Real> &prim,
                    FaceField &b, Real time, Real dt,
                    int il, int iu, int jl, int ju, int kl, int ku, int ngh) {
